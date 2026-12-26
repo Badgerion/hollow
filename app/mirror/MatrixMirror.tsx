@@ -83,7 +83,7 @@ function injectHollowScript(html: string, sessionUrl?: string): string {
       var b=document.createElement('span');
       b.textContent=i+1;b.setAttribute('data-hid',i+1);b.setAttribute('data-hollow-id',i+1);
       el.setAttribute('data-hollow-id',i+1);
-      b.style.cssText='position:absolute;top:-9px;left:0;background:#0d9488;color:#fff;font:700 9px/1 monospace;padding:1px 4px;border-radius:2px;z-index:2147483647;pointer-events:none;white-space:nowrap;';
+      b.style.cssText='position:absolute;top:0;left:0;background:#0d9488;color:#fff;font:700 9px/1 monospace;padding:1px 4px;border-radius:2px;z-index:2147483647;pointer-events:none;white-space:nowrap;';
       var s=window.getComputedStyle(el);
       if(s.position==='static')el.style.position='relative';
       el.style.zIndex=el.style.zIndex||'1';el.appendChild(b);
