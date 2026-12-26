@@ -126,7 +126,13 @@ export interface PipelineTimings {
   yoga:     number;
   /** GDG Spatial map generation (ms) */
   gdg:      number;
-  /** Wall-clock from pipeline start to response (ms) */
+  /** Session persistence: compression + KV write (ms) */
+  session?: number;
+  /** Happy DOM HTML parse, before JS settle wait (ms) */
+  parse?:   number;
+  /** JS settle wait inside Happy DOM (ms) */
+  jsWait?:  number;
+  /** Wall-clock from pipeline start to response, session save included (ms) */
   total:    number;
 }
 
@@ -173,6 +179,8 @@ export interface PerceiveRequest {
   html?: string;
   /** Hydra hook — opaque state ID passed to the registered StateProvider for hydrate/dehydrate. */
   stateId?: string;
+  /** Set false to omit the full page HTML from the response (large pages). Default true. */
+  includeDomDelta?: boolean;
 }
 
 export interface ActAction {

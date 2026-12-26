@@ -9,7 +9,7 @@
  */
 
 import { promisify } from 'util';
-import { brotliCompress, brotliDecompress } from 'zlib';
+import { brotliCompress, brotliDecompress, constants as zlibConstants } from 'zlib';
 import type { SessionState } from './types';
 import { getRedis, hasRedis } from './redis';
 
@@ -20,7 +20,11 @@ const BROTLI_PREFIX = 'brotli:';
 
 async function compress(json: string): Promise<string> {
   const input = Buffer.from(json, 'utf8');
-  const compressed = await brotliCompressAsync(input);
+  // Quality 4, not the default 11: q11 took about 6s on a 2.4MB page locally
+  // (more on Vercel) for a modest size win. q4 is about 200x faster.
+  const compressed = await brotliCompressAsync(input, {
+    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+  });
   const encoded = BROTLI_PREFIX + compressed.toString('base64');
   const pct = Math.round((1 - encoded.length / json.length) * 100);
   console.log(
@@ -136,11 +140,15 @@ async function updateSessionsIndex(state: SessionState): Promise<void> {
 export async function saveSession(state: SessionState): Promise<void> {
   const json = JSON.stringify(state);
   const stored = await compress(json);
-  await kvSet(`hollow:session:${state.sessionId}`, stored, SESSION_TTL);
-  // Awaited — fire-and-forget is not safe in Vercel serverless (lambda exits
-  // on response, killing unawaited promises before they complete).
+  // Awaited, fire-and-forget is not safe in Vercel serverless (lambda exits
+  // on response, killing unawaited promises before they complete). The index
+  // update is independent of the session write, so run both concurrently
+  // instead of paying two sequential Redis round trips.
   // updateSessionsIndex has its own try/catch so it never throws.
-  await updateSessionsIndex(state);
+  await Promise.all([
+    kvSet(`hollow:session:${state.sessionId}`, stored, SESSION_TTL),
+    updateSessionsIndex(state),
+  ]);
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
