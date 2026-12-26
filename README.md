@@ -151,13 +151,13 @@ Add to `claude_desktop_config.json`:
   "mcpServers": {
     "hollow": {
       "command": "npx",
-      "args": ["hollow-mcp"]
+      "args": ["-y", "hollow-mcp"]
     }
   }
 }
 ```
 
-Restart Claude Desktop. Claude gets `hollow_perceive`, `hollow_act`, `hollow_session_get`, and `hollow_session_close` as native tools.
+Restart Claude Desktop. Claude gets `hollow_search`, `hollow_perceive`, `hollow_act`, `hollow_session_get`, and `hollow_session_close` as native tools.
 
 ### TypeScript / Node
 
