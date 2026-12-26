@@ -137,8 +137,12 @@ function injectHollowScript(html: string, sessionUrl?: string): string {
     for(var i=0;i<els.length&&sampled<12;i++){
       if(!(els[i].textContent||'').trim())continue;
       sampled++;
-      var ff=(window.getComputedStyle(els[i]).fontFamily||'').toLowerCase();
-      if(ff===''||ff==='serif'||ff.indexOf('times')===0)defaultCount++;
+      /* First family only, quotes stripped: computed style reports
+         '"Times New Roman"', and a stack like 'Inter, Times' is styled. */
+      var ff=(window.getComputedStyle(els[i]).fontFamily||'').toLowerCase()
+        .split(',')[0].replace(/["']/g,'').trim();
+      if(ff===''||ff==='serif'||ff==='times new roman'||ff==='times'
+        ||ff==='liberation serif'||ff==='dejavu serif')defaultCount++;
     }
     if(sampled<3||defaultCount/sampled<0.7)return;
     var rules=0;
