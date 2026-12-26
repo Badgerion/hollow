@@ -27,6 +27,7 @@ import { resolveGridLayout } from './grid-resolver';
 import { generateGDGSpatial } from './gdg-spatial';
 import { findFiberRoots, traverseFiber, generateVDOMMap } from './vdom';
 import { scoreConfidence } from './confidence';
+import { detectChallenge } from './challenge';
 import { loadSession, saveSession, newSession, bumpSession } from './session';
 import { getStateProvider } from './state-provider';
 import { getEmitter } from './sse-emitter';
@@ -514,14 +515,29 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     // document.cookie and hydratedState.localStorage into window.localStorage here.
   }
 
+  // ── Bot-challenge / JS-wall detection ───────────────────────────────────────
+  // Challenge pages parse cleanly and used to score 0.95. Detect them from
+  // the fetched HTML so every tier below can cap confidence and name it.
+  const challenge = detectChallenge(html, finalUrl);
+  if (challenge.challenge) {
+    emit.emitLog(sessionId, 'WARN', `Challenge page detected (${challenge.provider}). Content was not served; confidence capped.`);
+    console.log(`[hollow/pipeline] challenge detected provider=${challenge.provider} url=${finalUrl}`);
+  }
+
   // ── Text-tier fast path — skip Happy DOM + Yoga for large text-heavy pages ────
   if (isTextHeavyPage(html, finalUrl)) {
     console.log(`[hollow/pipeline] text-tier fast path: url=${finalUrl} htmlKb=${(html.length / 1024).toFixed(1)}`);
     emit.emitLog(sessionId, 'SYS', 'Text-heavy page detected — using fast text extraction (no layout engine)');
 
     const textResult = generateTextTierGDG(html, finalUrl);
-    const confidence = 0.95;
+    const confidence = challenge.challenge ? 0.15 : 0.95;
     const tier = 'text' as const;
+    const textDeductions = challenge.challenge
+      ? [{ reason: challenge.reason!, amount: 0.80 }]
+      : [];
+    if (challenge.challenge) {
+      textResult.gdgMap = `[Challenge page: ${challenge.reason}. This map is the challenge, not the requested content.]\n\n` + textResult.gdgMap;
+    }
 
     const sessionState: SessionState = {
       ...(priorSession
@@ -548,7 +564,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       tokenEstimate: textResult.tokenEstimate,
       timestamp: ts,
     });
-    emit.emit(sessionId, 'confidence', { score: confidence, tier, deductions: [], timestamp: ts });
+    emit.emit(sessionId, 'confidence', { score: confidence, tier, deductions: textDeductions, timestamp: ts });
     emit.emit(sessionId, 'log_entry', {
       tag: 'GDG',
       message: `Text extraction complete. ${textResult.actionableCount} links. ${textResult.tokenEstimate} tokens. Confidence: ${confidence}. Tier: text.`,
@@ -563,7 +579,8 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       gdgMap: textResult.gdgMap,
       domDelta: dd(html),
       confidence,
-      confidenceDeductions: [],
+      confidenceDeductions: textDeductions,
+      challenge: challenge.challenge ? { provider: challenge.provider, reason: challenge.reason } : undefined,
       jsErrors: [],
       tier,
       elementCount: 0,
@@ -817,6 +834,13 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   if (gdg.actionableCount === 0) {
     layoutDeductions.push({ reason: 'no actionable elements found in map', amount: 0.50 });
   }
+  if (challenge.challenge) {
+    layoutDeductions.push({ reason: challenge.reason!, amount: 0.80 });
+    gdg = {
+      ...gdg,
+      map: `[Challenge page: ${challenge.reason}. This map is the challenge, not the requested content.]\n\n` + gdg.map,
+    };
+  }
 
   const { score, deductions, tier: scoredTier } = await step('7-confidence', () =>
     Promise.resolve(scoreConfidence(layoutDeductions, jsErrors))
@@ -926,6 +950,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     domDelta: dd(liveHtml),
     confidence,
     confidenceDeductions: deductions,
+    challenge: challenge.challenge ? { provider: challenge.provider, reason: challenge.reason } : undefined,
     jsErrors,
     tier,
     elementCount: layoutMap.size,

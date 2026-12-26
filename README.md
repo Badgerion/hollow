@@ -214,7 +214,8 @@ POST /api/act { "sessionId": "sess:...", "action": { "type": "click", "elementId
 Action types: navigate, click, fill, scroll, select, hover
 
 Element IDs like [1], [2] in the gdgMap are actionable.
-Start at https://www.startpage.com when you need to search.
+To search the web: GET /api/search?q=your+query returns clean results plus a sessionId.
+Click a result by elementId with /api/act, or perceive its url directly.
 ```
 
 ---
@@ -237,6 +238,21 @@ Start at https://www.startpage.com when you need to search.
   "intervention": "optional human instruction"
 }
 → { "sessionId", "gdgMap", "confidence", "tier" }
+```
+
+**GET /api/search?q=...**: search the web through Hollow
+
+Perceives Brave Search results and returns clean structured results.
+Google serves a JS wall and DuckDuckGo serves a bot challenge to
+datacenter fetches, so Brave is the engine that works serverlessly.
+Bot-challenge and JS-wall pages are detected on every perceive: the
+response carries a `challenge` flag and confidence is capped low
+instead of scoring the challenge page as content.
+
+```json
+GET /api/search?q=best+coffee+victoria+bc
+→ { "query", "engine": "brave", "sessionId", "confidence",
+    "results": [{ "title", "url", "elementId" }], "resultCount" }
 ```
 
 **GET /mirror** — Matrix Mirror observability UI

@@ -169,6 +169,8 @@ export interface HollowPerceiveResult {
   domDelta: string;
   confidence: number;
   confidenceDeductions: ConfidenceDeduction[];
+  /** Present when the fetched page was a bot challenge / JS wall, not content. */
+  challenge?: { provider?: string; reason?: string };
   jsErrors: JSError[];
   tier: 'hollow' | 'partial' | 'vdom' | 'mobile-api' | 'cache' | 'text';
   elementCount: number;

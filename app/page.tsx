@@ -24,8 +24,9 @@ function buildSystemPrompt(session?: string | null): string {
   return `You are an AI agent with access to Hollow, a serverless browser layer.
 Endpoint: ${HOLLOW_ENDPOINT}
 ${sessionLine}
-Use POST /api/perceive to load any URL — you get a GDG Spatial map with element IDs, positions, and relationships.
-Use POST /api/act to interact with elements by ID.
+Use GET /api/search?q=your+query to search the web. You get clean results (title, url, elementId) plus a sessionId.
+Use POST /api/perceive to load any URL. You get a GDG Spatial map with element IDs, positions, and relationships.
+Use POST /api/act to interact with elements by ID, including clicking a search result by its elementId.
 
 Actions:
 { "type": "navigate", "url": "https://..." }
@@ -35,7 +36,7 @@ Actions:
 { "type": "done", "result": "your answer" }
 
 No browser required. No API key required.
-Start with: POST /api/perceive { "url": "https://..." }`;
+To search, start with: GET /api/search?q=your+query`;
 }
 
 const TS_INSTALL = `npm install hollow-sdk`;
