@@ -96,6 +96,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       sessionId: body.sessionId,
       html: body.html,
       stateId: body.stateId,
+      includeDomDelta: body.includeDomDelta,
     });
 
     // Hydra dehydrate — fire after pipeline completes, non-blocking for response

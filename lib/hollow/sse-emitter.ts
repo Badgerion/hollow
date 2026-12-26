@@ -72,13 +72,15 @@ function localEmitter(): InProcessEmitter {
 // ── Redis publish (production) ─────────────────────────────────────────────────
 
 async function redisPublish(sessionId: string, event: string, data: unknown): Promise<void> {
-  const redis = getRedis();
+  const redis = getRedis('events');
   const key = EVENTS_KEY(sessionId);
   const payload: QueuedEvent = { event, data, ts: Date.now() };
   // RPUSH returns the new list length — use it for free instead of a second LLEN call
   // @upstash/redis auto-serialises objects to JSON on write, auto-parses on read
   const listLen = await redis.rpush(key, payload);
-  await redis.expire(key, EVENTS_TTL_S);
+  // Expire once, when the list is created. Expiring on every event doubled
+  // the command count on the events connection for no benefit.
+  if (listLen === 1) await redis.expire(key, EVENTS_TTL_S);
   console.log(`[hollow/sse] publish event="${event}" key=${key} list-length=${listLen}`);
 }
 

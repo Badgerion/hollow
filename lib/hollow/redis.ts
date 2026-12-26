@@ -58,20 +58,26 @@ function makeUpstashClient(): RedisClient {
 
 // Cache the ioredis connection on globalThis so it persists across hot-reloads
 // without opening new TCP connections each time.
-const g = global as typeof globalThis & { __hollowIORedis?: IORedisCtor };
+const g = global as typeof globalThis & { __hollowIORedis?: Record<string, IORedisCtor> };
 
-function makeIORedisClient(): RedisClient {
-  if (!g.__hollowIORedis) {
-    g.__hollowIORedis = new IORedisCtor(process.env.REDIS_URL!, {
+function makeIORedisClient(role: string): RedisClient {
+  // One connection per role. SSE event publishes are fire-and-forget and
+  // numerous (about 15 emits per perceive, including a full-HTML dom_delta);
+  // on a shared connection they queue ahead of session saves, and the queue
+  // grows by roughly 300ms per request on a warm instance because Vercel
+  // freezes the function between requests with publishes still pending.
+  if (!g.__hollowIORedis) g.__hollowIORedis = {};
+  if (!g.__hollowIORedis[role]) {
+    g.__hollowIORedis[role] = new IORedisCtor(process.env.REDIS_URL!, {
       maxRetriesPerRequest: 2,
       enableReadyCheck: false,
       lazyConnect: true,
     });
-    g.__hollowIORedis.on('error', (err: Error) => {
-      console.error('[hollow/redis] ioredis error:', err.message);
+    g.__hollowIORedis[role].on('error', (err: Error) => {
+      console.error(`[hollow/redis] ioredis (${role}) error:`, err.message);
     });
   }
-  const redis = g.__hollowIORedis;
+  const redis = g.__hollowIORedis[role];
   return {
     get: async <T>(key: string) => {
       const val = await redis.get(key);
@@ -109,7 +115,7 @@ export function hasRedis(): boolean {
 }
 
 /** Returns a unified Redis client using the best available credentials. */
-export function getRedis(): RedisClient {
+export function getRedis(role: 'session' | 'events' = 'session'): RedisClient {
   const hasUpstash =
     (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL) &&
     (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN);
@@ -121,7 +127,7 @@ export function getRedis(): RedisClient {
 
   if (process.env.REDIS_URL) {
     console.log('[hollow/redis] getRedis → ioredis TCP client');
-    return makeIORedisClient();
+    return makeIORedisClient(role);
   }
 
   throw new Error('[hollow/redis] getRedis called but hasRedis() is false — no credentials');
