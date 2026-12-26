@@ -68,10 +68,24 @@ function makeIORedisClient(role: string): RedisClient {
   // freezes the function between requests with publishes still pending.
   if (!g.__hollowIORedis) g.__hollowIORedis = {};
   if (!g.__hollowIORedis[role]) {
-    g.__hollowIORedis[role] = new IORedisCtor(process.env.REDIS_URL!, {
+    const redisUrl = process.env.REDIS_URL!;
+    let needsTls = redisUrl.startsWith('rediss://');
+    try {
+      const host = new URL(redisUrl).hostname;
+      // Managed Redis endpoints (Redis Cloud, Upstash) require TLS even
+      // when the copied connection string says redis://.
+      if (host.includes('redislabs.com') || host.includes('upstash.io')) needsTls = true;
+    } catch { /* malformed URL, let ioredis surface the error */ }
+    g.__hollowIORedis[role] = new IORedisCtor(redisUrl, {
       maxRetriesPerRequest: 2,
       enableReadyCheck: false,
       lazyConnect: true,
+      connectTimeout: 5_000,
+      commandTimeout: 3_000,
+      enableOfflineQueue: false,
+      family: 4,
+      ...(needsTls ? { tls: {} } : {}),
+      retryStrategy: (times: number) => (times > 3 ? null : Math.min(times * 200, 1000)),
     });
     g.__hollowIORedis[role].on('error', (err: Error) => {
       console.error(`[hollow/redis] ioredis (${role}) error:`, err.message);
