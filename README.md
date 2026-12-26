@@ -43,8 +43,13 @@ Scan the QR code from any active session. Paste the system prompt into Claude, G
 
 The public demo runs on free tiers, so it is rate limited per IP: perceive allows a burst of 30 and refills at 20/min (300/hour cap), act a burst of 40 refilling at 30/min (450/hour cap), with a shared daily ceiling across both. That is plenty for trying it and for a real perceive-act agent loop. Responses carry `X-RateLimit-*` headers, and a 429 tells you which limit you hit. For unlimited use, deploy your own instance below, it also runs free.
 
-![Matrix Mirror showing startpage loaded in the Ghost DOM](https://raw.githubusercontent.com/Badgerion/hollow/main/assets/Mirror-v2-1.png)
-![Matrix Mirror showing Hacker News loaded in the Matrix Mirror with element badges, PARTIAL tier, 0.35 confidence](https://raw.githubusercontent.com/Badgerion/hollow/main/assets/Mirror-v2-3.png)
+![BBC News in the Matrix Mirror Ghost DOM, numbered element badges, 0.85 confidence, HOLLOW tier](docs/screenshots/bbc-ghost-dom.png)
+
+*BBC News perceived in the Ghost DOM: 185 addressable elements, 0.85 confidence, HOLLOW tier, live.*
+
+![Brave Search results in the Matrix Mirror, Ghost DOM badges on results, 0.95 confidence, TEXT tier](docs/screenshots/brave-search.png)
+
+*Search works through Hollow via Brave: real results with badged, clickable links, 0.95 confidence, TEXT tier. Google and DuckDuckGo serve bot walls to datacenter IPs, Brave allows it.*
 
 ---
 
@@ -107,9 +112,15 @@ Coverage is ~90–95% of agent tasks. The remaining 5–10% — hardware-verifie
 
 **[hollow-tan-omega.vercel.app/mirror](https://hollow-tan-omega.vercel.app/mirror)**
 
-![Matrix Mirror — Ghost DOM view showing Startpage rendered in the Mirror iframe, with TEXT tier, 0.95 confidence, and session ID in the top bar](https://raw.githubusercontent.com/Badgerion/hollow/main/assets/Mirror-v2-2.png)
+![info.cern.ch, the first website, in the Matrix Mirror wearing the Ghost DOM base skin, 1.00 confidence, HOLLOW tier](docs/screenshots/cern-ghost-skin.png)
 
-![Matrix Mirror — Hacker News loaded with TEXT tier, numbered element badges, 0.95 confidence, and live SSE pipeline log](https://raw.githubusercontent.com/Badgerion/hollow/main/assets/mirror-ghost-dom.png)
+*info.cern.ch, the first website ever made, perceived at 1.00 confidence, HOLLOW tier. Unstyled pages get a readable Ghost DOM base skin; pages with their own CSS keep it.*
+
+![DuckDuckGo bot challenge in the Matrix Mirror, header showing 0.15 confidence, PARTIAL tier](docs/screenshots/ddg-challenge.png)
+
+*When a site bot-checks Hollow, it says so: DuckDuckGo's challenge page scores 0.15 confidence, PARTIAL tier, with a named challenge flag, instead of a confident-looking map of a captcha.*
+
+More screenshots in [docs/screenshots](docs/screenshots): Brave as the Mirror default, Hacker News with 198+ badges.
 
 The Matrix Mirror is the observability UI. Type any URL, watch it load, see every element tagged and addressable. The agent log shows every routing decision, confidence score, and action in real time.
 
