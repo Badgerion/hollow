@@ -34,8 +34,11 @@ const FONT = `'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', monospace`;
 /* Default page when the Mirror opens with no session, and for new tabs.
    Brave Search is the agent's front door: it perceives cleanly through
    hollow (unlike Google or DuckDuckGo, which bot-check datacenter IPs),
-   and /api/search wraps it for structured results. */
-const DEFAULT_URL = 'https://search.brave.com/';
+   and /api/search wraps it for structured results. A results page, not
+   the Brave homepage: the homepage is a JS app shell that renders blank
+   in the Ghost DOM, while results are server-rendered with the search
+   box and clickable results visible. */
+const DEFAULT_URL = 'https://search.brave.com/search?q=latest+technology+news';
 
 const TIER_STYLE: Record<string, { text: string; bg: string }> = {
   hollow:       { text: '#27c93f', bg: 'rgba(39,201,63,0.12)' },
