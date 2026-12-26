@@ -122,12 +122,37 @@ function injectHollowScript(html: string, sessionUrl?: string): string {
   var SEL='a[href],button,input,select,textarea,[role="button"],[onclick],[tabindex]:not([tabindex="-1"])';
   function applySkinIfUnstyled(){
     if(!document.body)return;
-    var cs=window.getComputedStyle(document.body);
-    var ff=(cs.fontFamily||'').toLowerCase();
-    var defaultFont=ff===''||ff==='serif'||ff.indexOf('times')===0;
-    var bg=cs.backgroundColor||'';
-    var transparentBg=bg===''||bg==='transparent'||bg==='rgba(0, 0, 0, 0)';
-    if(defaultFont&&transparentBg)document.documentElement.classList.add('hollow-skin');
+    /* Three signals must agree, because body alone lies: BBC reports a
+       default serif body font and transparent background (its styling
+       lives on wrappers and inline style tags) and must never be skinned.
+       1. Sampled text elements mostly render in the default serif.
+       2. Almost no CSS rules actually applied (failed external sheets
+          have zero rules; loaded cross-origin sheets throw on access and
+          count as applied; our own skin sheet is excluded).
+       3. Body background is transparent.
+       If page CSS arrives after this runs, the zero-specificity skin
+       simply loses to it, so an early skin is a floor, not a fight. */
+    var sampled=0,defaultCount=0;
+    var els=document.querySelectorAll('h1,h2,h3,p,a,li');
+    for(var i=0;i<els.length&&sampled<12;i++){
+      if(!(els[i].textContent||'').trim())continue;
+      sampled++;
+      var ff=(window.getComputedStyle(els[i]).fontFamily||'').toLowerCase();
+      if(ff===''||ff==='serif'||ff.indexOf('times')===0)defaultCount++;
+    }
+    if(sampled<3||defaultCount/sampled<0.7)return;
+    var rules=0;
+    for(var j=0;j<document.styleSheets.length;j++){
+      var sheet=document.styleSheets[j];
+      var owner=sheet.ownerNode;
+      if(owner&&owner.getAttribute&&owner.getAttribute('data-hollow-skin')!==null)continue;
+      try{rules+=sheet.cssRules?sheet.cssRules.length:0;}catch(e){rules+=999;}
+      if(rules>=25)return;
+    }
+    var bg=window.getComputedStyle(document.body).backgroundColor||'';
+    if(bg===''||bg==='transparent'||bg==='rgba(0, 0, 0, 0)'){
+      document.documentElement.classList.add('hollow-skin');
+    }
   }
   function init(){
     applySkinIfUnstyled();
