@@ -137,18 +137,26 @@ async function updateSessionsIndex(state: SessionState): Promise<void> {
   }
 }
 
-export async function saveSession(state: SessionState): Promise<void> {
+export interface SaveSessionTimings { compressMs: number; kvMs: number; indexMs: number }
+
+export async function saveSession(state: SessionState): Promise<SaveSessionTimings> {
+  const t0 = Date.now();
   const json = JSON.stringify(state);
   const stored = await compress(json);
+  const compressMs = Date.now() - t0;
   // Awaited, fire-and-forget is not safe in Vercel serverless (lambda exits
   // on response, killing unawaited promises before they complete). The index
   // update is independent of the session write, so run both concurrently
   // instead of paying two sequential Redis round trips.
   // updateSessionsIndex has its own try/catch so it never throws.
+  let kvMs = 0;
+  let indexMs = 0;
   await Promise.all([
-    kvSet(`hollow:session:${state.sessionId}`, stored, SESSION_TTL),
-    updateSessionsIndex(state),
+    (async () => { const t = Date.now(); await kvSet(`hollow:session:${state.sessionId}`, stored, SESSION_TTL); kvMs = Date.now() - t; })(),
+    (async () => { const t = Date.now(); await updateSessionsIndex(state); indexMs = Date.now() - t; })(),
   ]);
+  console.log(`[hollow/session] save compress=${compressMs}ms kv=${kvMs}ms index=${indexMs}ms bytes=${stored.length}`);
+  return { compressMs, kvMs, indexMs };
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

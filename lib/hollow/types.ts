@@ -128,6 +128,7 @@ export interface PipelineTimings {
   gdg:      number;
   /** Session persistence: compression + KV write (ms) */
   session?: number;
+  sessionDetail?: { compressMs: number; kvMs: number; indexMs: number };
   /** Happy DOM HTML parse, before JS settle wait (ms) */
   parse?:   number;
   /** JS settle wait inside Happy DOM (ms) */

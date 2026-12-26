@@ -527,7 +527,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     };
 
     const saveStart = Date.now();
-    await step('2t-session-save', () => saveSession({ ...sessionState, timings }));
+    timings.sessionDetail = await step('2t-session-save', () => saveSession({ ...sessionState, timings }));
     timings.session = Date.now() - saveStart;
     timings.total = Date.now() - pipelineStart;
 
@@ -636,7 +636,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       };
 
       const saveStart = Date.now();
-      await step('8-session-save', () => saveSession({ ...sessionState, timings }));
+      timings.sessionDetail = await step('8-session-save', () => saveSession({ ...sessionState, timings }));
       timings.session = Date.now() - saveStart;
       timings.total = Date.now() - pipelineStart;
       window.happyDOM.close();
@@ -862,7 +862,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   };
 
   const saveStart = Date.now();
-  await step('8-session-save', () => saveSession({ ...sessionState, timings }));
+  timings.sessionDetail = await step('8-session-save', () => saveSession({ ...sessionState, timings }));
   timings.session = Date.now() - saveStart;
   timings.total = Date.now() - pipelineStart;
 
