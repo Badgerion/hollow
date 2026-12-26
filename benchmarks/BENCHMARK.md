@@ -45,11 +45,24 @@ whenever Vercel scaled from zero.
 
 | Task | hollow | Playwright | Firecrawl |
 |---|---|---|---|
-| wikipedia.org click English | FAIL: Session sess:d4638f0a-ec43-4270-9d49-39d012a931ac not found or expired | 2225 ms | N/A (read-only) |
-| HN click new | 1674 ms | 880 ms | N/A (read-only) |
-| quotes.toscrape click Login | 1840 ms | 1878 ms | N/A (read-only) |
-| GitHub login fill username | FAIL: verification failed | 183 ms | N/A (read-only) |
-| books.toscrape click Travel category | FAIL: verification failed | 818 ms | N/A (read-only) |
+| wikipedia.org click English | 3159 ms | 2426 ms | N/A (read-only) |
+| HN click new | 1339 ms | 657 ms | N/A (read-only) |
+| quotes.toscrape click Login | 1984 ms | 2291 ms | N/A (read-only) |
+| GitHub login fill username | 1556 ms | 115 ms | N/A (read-only) |
+| books.toscrape click Travel category | 2271 ms | 618 ms | N/A (read-only) |
+
+Act history, honestly: the first act run scored hollow 2/5. One failure
+was session not found because hollow's configured Redis instance was
+dead and sessions lived in per-instance memory. The other two were code
+bugs found by this benchmark: a filled value never appeared in the map
+(fill set the value property, which outerHTML does not serialize, and
+the map showed no field values), and the books.toscrape Travel link
+rendered blank because its label is wrapped in a strong tag and text
+extraction only read direct text nodes. Redis was replaced with a live
+Upstash instance, both bugs were fixed, and the act tasks were rerun
+live on 2026-12-26: hollow 5/5,
+Playwright 5/5. Perceive numbers above are from the
+original run and were not rerun.
 
 ## Methodology
 
@@ -96,10 +109,9 @@ element (Firecrawl: non-empty markdown). Failed runs stay in the raw data.
   docs pages because it strips navigation and chrome. It also cannot
   act. hollow and Playwright can.
 - Act tasks are single runs and hollow act depends on session storage.
-  At benchmark time hollow's configured Redis instance was dead, so
-  sessions lived in per-instance memory and some act calls hit a
-  different instance and failed with session not found. That is a real
-  production weakness at time of measurement, reported as-is.
+  The first act run hit a dead Redis instance and scored 2/5; see Act
+  history above. The rerun uses a live Upstash Redis. Single runs are
+  still single runs: act reliability over many repetitions is unmeasured.
 - One machine, one network, one day. Target sites change. Rerun before
   quoting.
 - Cost: Firecrawl scrape is 1 credit per page; free tier is 1,000

@@ -285,7 +285,10 @@ and cannot act. Playwright warm is faster than hollow live on small
 pages. hollow wins where pages are heavy (BBC News 1,311 ms vs
 Playwright 2,320 ms; Wikipedia article 14,578 tokens vs 187,301 for a
 Playwright aria snapshot) and needs no browser binary or idle machine.
-Act tasks and failures are in the benchmark file, unhidden.
+Act tasks (click and fill, single run each): hollow 5/5, Playwright 5/5,
+Firecrawl N/A (read-only). The first act run scored hollow 2/5, one dead
+Redis and two code bugs the benchmark exposed; all three were fixed and
+the history is in the benchmark file, unhidden.
 
 
 ## Contributing

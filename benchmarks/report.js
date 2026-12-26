@@ -60,6 +60,19 @@ for (const r of act.act) {
   md += `| ${r.name} | ${h} | ${p} | N/A (read-only) |\n`;
 }
 md += `
+Act history, honestly: the first act run scored hollow 2/5. One failure
+was session not found because hollow's configured Redis instance was
+dead and sessions lived in per-instance memory. The other two were code
+bugs found by this benchmark: a filled value never appeared in the map
+(fill set the value property, which outerHTML does not serialize, and
+the map showed no field values), and the books.toscrape Travel link
+rendered blank because its label is wrapped in a strong tag and text
+extraction only read direct text nodes. Redis was replaced with a live
+Upstash instance, both bugs were fixed, and the act tasks were rerun
+live on ${act.meta.date.slice(0, 10)}: hollow ${act.act.filter(r => r.hollow.ok).length}/${act.act.length},
+Playwright ${act.act.filter(r => r.playwright.ok).length}/${act.act.length}. Perceive numbers above are from the
+original run and were not rerun.
+
 ## Methodology
 
 Perceive task: given a URL, return a representation an agent can act on.
@@ -105,10 +118,9 @@ element (Firecrawl: non-empty markdown). Failed runs stay in the raw data.
   docs pages because it strips navigation and chrome. It also cannot
   act. hollow and Playwright can.
 - Act tasks are single runs and hollow act depends on session storage.
-  At benchmark time hollow's configured Redis instance was dead, so
-  sessions lived in per-instance memory and some act calls hit a
-  different instance and failed with session not found. That is a real
-  production weakness at time of measurement, reported as-is.
+  The first act run hit a dead Redis instance and scored 2/5; see Act
+  history above. The rerun uses a live Upstash Redis. Single runs are
+  still single runs: act reliability over many repetitions is unmeasured.
 - One machine, one network, one day. Target sites change. Rerun before
   quoting.
 - Cost: Firecrawl scrape is 1 credit per page; free tier is 1,000
