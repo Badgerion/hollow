@@ -79,10 +79,8 @@ function makeIORedisClient(role: string): RedisClient {
     g.__hollowIORedis[role] = new IORedisCtor(redisUrl, {
       maxRetriesPerRequest: 2,
       enableReadyCheck: false,
-      lazyConnect: true,
       connectTimeout: 5_000,
       commandTimeout: 3_000,
-      enableOfflineQueue: false,
       family: 4,
       ...(needsTls ? { tls: {} } : {}),
       retryStrategy: (times: number) => (times > 3 ? null : Math.min(times * 200, 1000)),
