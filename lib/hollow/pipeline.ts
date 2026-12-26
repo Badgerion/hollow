@@ -290,6 +290,13 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   const pipelineStart = Date.now();
   const timings: PipelineTimings = { fetch: 0, happydom: 0, yoga: 0, gdg: 0, total: 0 };
+  // Diagnostic: session-save latency grows per request on a warm instance.
+  // Sample event loop lag and heap to tell CPU contention apart from Redis.
+  timings.heapUsedMb = Math.round(process.memoryUsage().heapUsed / 1048576);
+  await new Promise<void>(resolve => {
+    const t = Date.now();
+    setTimeout(() => { timings.eventLoopLagMs = Date.now() - t; resolve(); }, 0);
+  });
 
   console.log(`[hollow/pipeline] start sessionId=${sessionId} url=${req.url ?? '(html)'}`);
 

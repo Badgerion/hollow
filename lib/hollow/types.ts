@@ -129,6 +129,9 @@ export interface PipelineTimings {
   /** Session persistence: compression + KV write (ms) */
   session?: number;
   sessionDetail?: { compressMs: number; kvMs: number; indexMs: number };
+  /** Event loop lag sampled at pipeline start (ms) */
+  eventLoopLagMs?: number;
+  heapUsedMb?: number;
   /** Happy DOM HTML parse, before JS settle wait (ms) */
   parse?:   number;
   /** JS settle wait inside Happy DOM (ms) */
