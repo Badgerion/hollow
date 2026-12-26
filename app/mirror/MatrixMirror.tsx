@@ -118,7 +118,27 @@ function injectHollowScript(html: string, sessionUrl?: string): string {
 
 /* ─── API helpers ────────────────────────────────────────────────────────────── */
 
-async function callPerceive(input: string, sessionId?: string): Promise<{ sessionId: string }> {
+interface PerceiveResult {
+  sessionId: string;
+  gdgMap?: string;
+  domDelta?: string;
+  confidence?: number;
+  tier?: Tier;
+  tokenEstimate?: number;
+  actionableCount?: number;
+}
+
+// The Mirror must not depend on server-side session storage to render:
+// Redis can be down and serverless instances do not share memory, so the
+// perceive response itself is stashed in sessionStorage and rendered from
+// there. SSE/polling then only enhance an already-populated UI.
+function stashResult(url: string, r: PerceiveResult): void {
+  try {
+    sessionStorage.setItem(`hollow:perceive:${r.sessionId}`, JSON.stringify({ url, ...r }));
+  } catch { /* storage full or unavailable, SSE/polling still apply */ }
+}
+
+async function callPerceive(input: string, sessionId?: string): Promise<PerceiveResult> {
   const body: Record<string, string> = looksLikeUrl(input) ? { url: input.trim() } : { html: input.trim() };
   if (sessionId) body.sessionId = sessionId;
   const res = await fetch('/api/perceive', {
@@ -126,14 +146,20 @@ async function callPerceive(input: string, sessionId?: string): Promise<{ sessio
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-  return json as { sessionId: string };
+  const result = json as PerceiveResult;
+  if (looksLikeUrl(input)) stashResult(input.trim(), result);
+  return result;
 }
 
-async function callAct(sessionId: string, action: { type: string; elementId?: number; url?: string }): Promise<void> {
-  await fetch('/api/act', {
+async function callAct(sessionId: string, action: { type: string; elementId?: number; url?: string }): Promise<PerceiveResult | null> {
+  const res = await fetch('/api/act', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, action }),
   });
+  if (!res.ok) return null;
+  const result = await res.json() as PerceiveResult;
+  if (result.sessionId) stashResult(action.url ?? '', result);
+  return result;
 }
 
 /* ─── HollowMark ─────────────────────────────────────────────────────────────── */
@@ -578,6 +604,36 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     });
   }, []);
 
+  /* Render a perceive/act result directly, no server session needed */
+  const applyResult = useCallback((url: string, r: PerceiveResult) => {
+    if (r.domDelta) setDomHtml(r.domDelta);
+    if (url) setCurrentUrl(url);
+    if (r.confidence != null) setConfidence(r.confidence);
+    if (r.tier) setTier(r.tier);
+    setStatus('connected');
+    if (r.gdgMap) {
+      addEntry({
+        tag: 'GDG',
+        message: `Map generated. ${r.tokenEstimate ?? '?'} tokens. Confidence: ${r.confidence?.toFixed(2) ?? '?'}. Tier: ${r.tier ?? '?'}.`,
+        timestamp: new Date().toISOString(),
+        gdgMap: r.gdgMap, confidence: r.confidence, tier: r.tier,
+        dedupKey: `gdg:${r.gdgMap.slice(0, 64)}`,
+      });
+    }
+  }, [addEntry]);
+
+  /* On mount, render the stashed perceive result for this session */
+  useEffect(() => {
+    if (!sessionId) return;
+    try {
+      const raw = sessionStorage.getItem(`hollow:perceive:${sessionId}`);
+      if (!raw) return;
+      const stashed = JSON.parse(raw) as { url: string } & PerceiveResult;
+      applyResult(stashed.url, stashed);
+    } catch { /* ignore */ }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
   /* Auto-scroll log */
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log]);
 
@@ -640,7 +696,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [sessionId, currentUrl, addEntry]);
+  }, [sessionId, currentUrl, addEntry, applyResult]);
 
   /* SSE + polling fallback */
   useEffect(() => {
@@ -748,7 +804,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     const v = navInput.trim(); if (!v || navLoading || !sessionId) return;
     setNavLoading(true);
     addEntry({ tag: 'SYS', message: `Navigating to: ${v}`, timestamp: new Date().toISOString() });
-    try { await callPerceive(v, sessionId); setNavInput(''); }
+    try { const r = await callPerceive(v, sessionId); applyResult(v, r); setNavInput(''); }
     catch (e) { addEntry({ tag: 'ERR', message: `Navigate failed: ${e instanceof Error ? e.message : String(e)}`, timestamp: new Date().toISOString() }); }
     finally { setNavLoading(false); }
   }
@@ -756,7 +812,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   async function handleRefresh() {
     if (!sessionId || currentUrl === '—') return;
     addEntry({ tag: 'SYS', message: `Refreshing: ${currentUrl}`, timestamp: new Date().toISOString() });
-    await callPerceive(currentUrl, sessionId);
+    const r = await callPerceive(currentUrl, sessionId); applyResult(currentUrl, r);
   }
 
   async function handleNewTab() {

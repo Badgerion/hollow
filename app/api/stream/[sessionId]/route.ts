@@ -59,11 +59,29 @@ export async function GET(
       })));
 
       if (session) {
+        const ts = new Date().toISOString();
         controller.enqueue(encoder.encode(formatSSE('log_entry', {
           tag: 'SYS',
           message: `Session resumed. url: ${session.url}. Steps: ${session.stepCount}`,
-          timestamp: new Date().toISOString(),
+          timestamp: ts,
         })));
+        // Snapshot so a freshly opened Mirror populates immediately,
+        // without depending on event replay from Redis.
+        if (session.html) {
+          controller.enqueue(encoder.encode(formatSSE('dom_delta', { html: session.html, url: session.url })));
+        }
+        if (session.gdgMap) {
+          controller.enqueue(encoder.encode(formatSSE('gdg_map', {
+            map: session.gdgMap, confidence: session.confidence, tier: session.tier,
+            tokenEstimate: session.tokenEstimate, timestamp: ts,
+          })));
+        }
+        if (session.confidence != null) {
+          controller.enqueue(encoder.encode(formatSSE('confidence', { score: session.confidence, tier: session.tier, deductions: [], timestamp: ts })));
+        }
+        if (session.tier) {
+          controller.enqueue(encoder.encode(formatSSE('tier', { tier: session.tier })));
+        }
       }
 
       // ── Transport ─────────────────────────────────────────────────────────────

@@ -30,8 +30,8 @@ export const EVENTS_KEY = (sessionId: string) => `hollow:events:${sessionId}`;
 const EVENTS_TTL_S = 3600;
 
 // True when Upstash Redis credentials are available
-import { hasRedis, getRedis } from './redis';
-export { hasRedis as useRedis } from './redis';
+import { hasRedis, getRedis, redisUsable } from './redis';
+export { redisUsable as useRedis } from './redis';
 
 // ── In-process emitter (local dev) ────────────────────────────────────────────
 
@@ -114,7 +114,7 @@ function redisPublish(sessionId: string, event: string, data: unknown): void {
 export function getEmitter() {
   return {
     emit(sessionId: string, event: string, data: unknown): void {
-      if (hasRedis()) {
+      if (redisUsable()) {
         // Buffered and flushed as one RPUSH; pipeline never blocks on it.
         // The stream route picks events up on the next poll, and Mirror
         // polling covers any flush delayed by a frozen function instance.

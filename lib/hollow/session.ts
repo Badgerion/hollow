@@ -11,7 +11,7 @@
 import { promisify } from 'util';
 import { brotliCompress, brotliDecompress, constants as zlibConstants } from 'zlib';
 import type { SessionState } from './types';
-import { getRedis, hasRedis } from './redis';
+import { getRedis, hasRedis, redisUsable } from './redis';
 import { waitUntil } from '@vercel/functions';
 
 const brotliCompressAsync  = promisify(brotliCompress);
@@ -59,7 +59,7 @@ if (!g.__hollowMemStore) g.__hollowMemStore = new Map<string, string>();
 const memStore = g.__hollowMemStore;
 
 async function kvGet(key: string): Promise<string | null> {
-  if (!hasRedis()) return memStore.get(key) ?? null;
+  if (!redisUsable()) return memStore.get(key) ?? null;
   try {
     const fromRedis = await getRedis().get<string>(key);
     // A just-saved session may still be in flight to Redis (deferred write);
@@ -71,7 +71,7 @@ async function kvGet(key: string): Promise<string | null> {
 }
 
 async function kvSet(key: string, value: string, ttl: number): Promise<void> {
-  if (!hasRedis()) {
+  if (!redisUsable()) {
     console.log(`[hollow/session] kvSet key=${key} → memStore (no Redis)`);
     memStore.set(key, value);
     setTimeout(() => memStore.delete(key), ttl * 1000);
@@ -89,7 +89,7 @@ async function kvSet(key: string, value: string, ttl: number): Promise<void> {
 }
 
 async function kvDelete(key: string): Promise<void> {
-  if (!hasRedis()) { memStore.delete(key); return; }
+  if (!redisUsable()) { memStore.delete(key); return; }
   try {
     await getRedis().del(key);
   } catch {
@@ -126,7 +126,7 @@ const MAX_INDEX_ENTRIES = 50;
  * shared index key on every save (that GET+SET pair was half the Redis
  * commands in the save path). listSessions scans the entry keys. */
 async function updateSessionsIndex(state: SessionState): Promise<void> {
-  if (!hasRedis()) return;
+  if (!redisUsable()) return;
   try {
     const entry: SessionIndexEntry = {
       sessionId: state.sessionId, url: state.url, tier: state.tier,
@@ -172,7 +172,7 @@ export async function saveSession(state: SessionState): Promise<SaveSessionTimin
   // stable), so persistence must not sit on the response path. On Vercel,
   // waitUntil keeps the function alive until the write settles; locally
   // there is no freeze, so await it directly.
-  if (process.env.VERCEL && hasRedis()) {
+  if (process.env.VERCEL && redisUsable()) {
     // Give Redis a bounded chance to land before responding (it usually
     // does in a few hundred ms on a fresh instance); if it is in its slow
     // regime, hand the remainder to waitUntil instead of blocking.
@@ -226,7 +226,7 @@ export function bumpSession(state: SessionState, html: string, url?: string): Se
  */
 export async function listSessions(): Promise<Pick<SessionState, 'sessionId' | 'url' | 'tier' | 'confidence' | 'updatedAt'>[]> {
   // Local dev: enumerate in-memory store directly
-  if (!hasRedis()) {
+  if (!redisUsable()) {
     const SESSION_PREFIX = 'hollow:session:';
     const results: Pick<SessionState, 'sessionId' | 'url' | 'tier' | 'confidence' | 'updatedAt'>[] = [];
     for (const [key, value] of memStore.entries()) {

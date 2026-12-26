@@ -58,7 +58,7 @@ function makeUpstashClient(): RedisClient {
 
 // Cache the ioredis connection on globalThis so it persists across hot-reloads
 // without opening new TCP connections each time.
-const g = global as typeof globalThis & { __hollowIORedis?: Record<string, IORedisCtor>; __hollowRedisLastError?: string };
+const g = global as typeof globalThis & { __hollowIORedis?: Record<string, IORedisCtor>; __hollowRedisLastError?: string; __hollowRedisDownUntil?: number };
 
 function makeIORedisClient(role: string): RedisClient {
   // One connection per role. SSE event publishes are fire-and-forget and
@@ -87,6 +87,10 @@ function makeIORedisClient(role: string): RedisClient {
     });
     g.__hollowIORedis[role].on('error', (err: Error) => {
       g.__hollowRedisLastError = err.message;
+      // Circuit breaker: a dead Redis (measured live: Redis Cloud host
+      // ENOTFOUND, instance deleted) must not add retry latency to every
+      // request. Fall back to in-memory for a minute, then retest.
+      g.__hollowRedisDownUntil = Date.now() + 60_000;
       console.error(`[hollow/redis] ioredis (${role}) error:`, err.message);
     });
   }
@@ -119,6 +123,10 @@ function makeIORedisClient(role: string): RedisClient {
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /** True when any Redis configuration is present in the environment. */
+export function redisUsable(): boolean {
+  return hasRedis() && Date.now() > (g.__hollowRedisDownUntil ?? 0);
+}
+
 export function lastRedisError(): string | null {
   return g.__hollowRedisLastError ?? null;
 }
