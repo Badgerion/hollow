@@ -16,12 +16,39 @@ export interface DOMResult {
   html: string;
   jsExecutionTimedOut: boolean;
   reactDetected: boolean;
+  /** Actionable elements present in the server-rendered HTML, before JS. */
+  ssrActionable: number;
+  /** True when external script/stylesheet files were allowed to load. */
+  externalResourcesLoaded: boolean;
+  /** True when the page had external stylesheet links that were not loaded. */
+  skippedExternalCss: boolean;
+  timings: { parseMs: number; jsWaitMs: number };
 }
+
+export interface BuildDOMOptions {
+  /**
+   * auto (default): skip external JS/CSS files when the server-rendered
+   * HTML already carries a rich actionable structure. External bundles on
+   * such pages cost seconds, and hydration can destroy good SSR content
+   * (BBC empties its own root inside Happy DOM). Inline scripts still run.
+   * full: always load external files (act needs real click handlers).
+   * none: never load external files.
+   */
+  externalResources?: 'auto' | 'full' | 'none';
+}
+
+/** Count actionable elements in raw HTML without parsing it. */
+export function countSsrActionable(html: string): number {
+  return (html.match(/<(a|button|input|select|textarea)[\s>]/gi) ?? []).length;
+}
+
+/** SSR structure rich enough that external bundles add risk, not content. */
+export const SSR_RICH_ACTIONABLE = 15;
 
 const VIEWPORT_WIDTH = parseInt(process.env.HOLLOW_VIEWPORT_WIDTH ?? '1280', 10);
 const VIEWPORT_HEIGHT = parseInt(process.env.HOLLOW_VIEWPORT_HEIGHT ?? '800', 10);
 
-export async function buildDOM(html: string, url: string): Promise<DOMResult> {
+export async function buildDOM(html: string, url: string, options: BuildDOMOptions = {}): Promise<DOMResult> {
   const vitality = createVitalityMonitor();
 
   // Happy DOM loads subresources with direct sockets and ignores
@@ -34,16 +61,27 @@ export async function buildDOM(html: string, url: string): Promise<DOMResult> {
     process.env.ALL_PROXY || process.env.all_proxy
   );
 
+  const ssrActionable = countSsrActionable(html);
+  const ssrRich = ssrActionable >= SSR_RICH_ACTIONABLE;
+  const mode = options.externalResources ?? 'auto';
+  const loadExternal = !proxyConfigured && (mode === 'full' || (mode === 'auto' && !ssrRich));
+  const skippedExternalCss = !loadExternal && /<link[^>]+rel=["']?stylesheet/i.test(html);
+  if (!loadExternal && mode === 'auto' && ssrRich) {
+    console.log(`[hollow/dom] SSR-rich page (${ssrActionable} actionable in HTML), skipping external JS/CSS files`);
+  }
+
   const window = new Window({
     url,
     width: VIEWPORT_WIDTH,
     height: VIEWPORT_HEIGHT,
     settings: {
-      disableJavaScriptFileLoading: proxyConfigured,
+      disableJavaScriptFileLoading: !loadExternal,
       disableJavaScriptEvaluation: false,
-      disableCSSFileLoading: proxyConfigured,
+      disableCSSFileLoading: !loadExternal,
       handleDisabledFileLoadingAsSuccess: true,
       enableFileSystemHttpRequests: false,
+      // Iframes only add load time; their content is not mapped anyway.
+      disableIframePageLoading: true,
     },
   });
 
@@ -158,31 +196,67 @@ export async function buildDOM(html: string, url: string): Promise<DOMResult> {
   }
 
   // Write the HTML into the document
+  const parseStart = Date.now();
   window.document.write(html);
   window.document.close();
+  const parseMs = Date.now() - parseStart;
 
-  // Wait for microtasks, timers, and pending scripts to settle.
-  // Cap at JS_EXECUTION_TIMEOUT ms so complex bundles don't exhaust Vercel's
-  // 60s function limit. On timeout we proceed with the partial DOM.
-  const JS_EXECUTION_TIMEOUT = 5_000;
+  // Wait for microtasks, timers, and pending scripts to settle, but stop
+  // as soon as waiting stops buying content:
+  // - cap: 1.5s on SSR-rich pages (structure already present), 3s otherwise
+  //   (a JS-rendered shell may still be building its DOM).
+  // - quiet: actionable count stable across 3 polls (300ms) after a minimum
+  //   settle window means rendering has finished or stalled.
+  // - wipe: hydration destroying SSR content (BBC) is detected early so the
+  //   pipeline can fall back to text extraction without burning the cap.
+  const JS_EXECUTION_TIMEOUT = ssrRich && mode !== 'full' ? 1_500 : 3_000;
+  const MIN_SETTLE_MS = ssrRich && mode !== 'full' ? 300 : 600;
   let jsExecutionTimedOut = false;
+  const waitStart = Date.now();
 
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<void>((resolve) => {
-    timeoutHandle = setTimeout(() => {
-      jsExecutionTimedOut = true;
-      console.log('[hollow/dom] JS execution timeout after 5s, proceeding with partial DOM');
-      resolve();
-    }, JS_EXECUTION_TIMEOUT);
+  const countDomActionable = (): number => {
+    try {
+      return window.document.querySelectorAll('a, button, input, select, textarea').length;
+    } catch {
+      return 0;
+    }
+  };
+
+  const settlePromise = new Promise<void>((resolve) => {
+    let lastCount = -1;
+    let stablePolls = 0;
+    const poll = () => {
+      const elapsed = Date.now() - waitStart;
+      const count = countDomActionable();
+      if (ssrRich && elapsed >= 300 && count < Math.max(2, ssrActionable * 0.1)) {
+        console.log(`[hollow/dom] hydration wipe detected at ${elapsed}ms (SSR ${ssrActionable} actionable, DOM ${count}), stopping JS wait`);
+        resolve();
+        return;
+      }
+      if (count === lastCount) stablePolls++;
+      else { stablePolls = 0; lastCount = count; }
+      if (elapsed >= MIN_SETTLE_MS && stablePolls >= 3) {
+        resolve();
+        return;
+      }
+      if (elapsed >= JS_EXECUTION_TIMEOUT) {
+        jsExecutionTimedOut = true;
+        console.log(`[hollow/dom] JS settle cap ${JS_EXECUTION_TIMEOUT}ms reached, proceeding with current DOM`);
+        resolve();
+        return;
+      }
+      setTimeout(poll, 100);
+    };
+    setTimeout(poll, 100);
   });
 
   try {
-    await Promise.race([window.happyDOM.waitUntilComplete(), timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
+    await Promise.race([window.happyDOM.waitUntilComplete(), settlePromise]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     vitality.capture(message);
   }
+  const jsWaitMs = Date.now() - waitStart;
 
   const finalHtml = window.document.documentElement?.outerHTML ?? html;
 
@@ -197,6 +271,10 @@ export async function buildDOM(html: string, url: string): Promise<DOMResult> {
     html: finalHtml,
     jsExecutionTimedOut,
     reactDetected,
+    ssrActionable,
+    externalResourcesLoaded: loadExternal,
+    skippedExternalCss,
+    timings: { parseMs, jsWaitMs },
   };
 }
 

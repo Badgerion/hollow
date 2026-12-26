@@ -183,7 +183,7 @@ async function step<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
 // ─── Timing helpers ──────────────────────────────────────────────────────────
 
 function fmtTimings(t: PipelineTimings): string {
-  return `Pipeline: fetch ${t.fetch}ms | dom ${t.happydom}ms | layout ${t.yoga}ms | gdg ${t.gdg}ms | total ${t.total}ms`;
+  return `Pipeline: fetch ${t.fetch}ms | dom ${t.happydom}ms (parse ${t.parse ?? 0}ms, jsWait ${t.jsWait ?? 0}ms) | layout ${t.yoga}ms | gdg ${t.gdg}ms | session ${t.session ?? 0}ms | total ${t.total}ms`;
 }
 
 // ─── Shared: run DOM+layout+GDG on cached HTML ───────────────────────────────
@@ -282,6 +282,7 @@ async function perceiveInWorker(req: PerceiveRequest): Promise<HollowPerceiveRes
 }
 
 export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceiveResult> {
+  const dd = (h: string) => (req.includeDomDelta === false ? '' : h);
   // Strip optional sess: prefix — internal IDs are bare UUIDs; prefix is external-only
   const sessionId = req.sessionId ? req.sessionId.replace(/^sess:/, '') : uuidv4();
   const emit = getEmitter();
@@ -408,7 +409,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
             emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
             emit.emit(sessionId, 'tier', { tier: 'cache' });
             console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache source=${raw.cacheResult.source} raceMs=${raceMs}`);
-            return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: cached.html, confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, timings };
+            return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, timings };
           }
 
           // Below confidence threshold — save for WAF fallback, continue to pipeline
@@ -443,7 +444,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
           emit.emit(sessionId, 'tier', { tier: 'cache' });
           console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache-fallback source=${cacheResultMeta.source}`);
-          return { sessionId: `sess:${sessionId}`, gdgMap: cachedFallback.gdgMap, domDelta: cachedFallback.html, confidence: cachedFallback.confidence, confidenceDeductions: cachedFallback.deductions, jsErrors: cachedFallback.jsErrors, tier: 'cache', elementCount: cachedFallback.elementCount, actionableCount: cachedFallback.actionableCount, tokenEstimate: cachedFallback.tokenEstimate, timings };
+          return { sessionId: `sess:${sessionId}`, gdgMap: cachedFallback.gdgMap, domDelta: dd(cachedFallback.html), confidence: cachedFallback.confidence, confidenceDeductions: cachedFallback.deductions, jsErrors: cachedFallback.jsErrors, tier: 'cache', elementCount: cachedFallback.elementCount, actionableCount: cachedFallback.actionableCount, tokenEstimate: cachedFallback.tokenEstimate, timings };
         }
 
         // No fallback — propagate the error (WAF block, HTTP error, etc.)
@@ -525,8 +526,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       tokenEstimate: textResult.tokenEstimate,
     };
 
-    timings.total = Date.now() - pipelineStart;
+    const saveStart = Date.now();
     await step('2t-session-save', () => saveSession({ ...sessionState, timings }));
+    timings.session = Date.now() - saveStart;
+    timings.total = Date.now() - pipelineStart;
 
     const ts = now();
     emit.emit(sessionId, 'dom_delta', { html, url: finalUrl });
@@ -551,7 +554,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     return {
       sessionId: `sess:${sessionId}`,
       gdgMap: textResult.gdgMap,
-      domDelta: html,
+      domDelta: dd(html),
       confidence,
       confidenceDeductions: [],
       jsErrors: [],
@@ -565,10 +568,12 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   // ── Step 2: Happy DOM — parse HTML, execute JS ───────────────────────────────
   const domStart = Date.now();
-  const { window, document, vitality, jsExecutionTimedOut, reactDetected } = await step('2-happy-dom', () =>
+  const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, timings: domTimings } = await step('2-happy-dom', () =>
     buildDOM(html, finalUrl)
   );
   timings.happydom = Date.now() - domStart;
+  timings.parse = domTimings.parseMs;
+  timings.jsWait = domTimings.jsWaitMs;
 
   const jsErrors = vitality.getErrors();
   console.log(`[hollow/pipeline] 2-happy-dom: jsErrors=${jsErrors.length} timedOut=${jsExecutionTimedOut} reactDetected=${reactDetected}`);
@@ -576,7 +581,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   if (jsExecutionTimedOut) {
     emit.emit(sessionId, 'log_entry', {
       tag: 'WARN',
-      message: 'JS execution timeout (5s), proceeding with partial DOM.',
+      message: 'JS settle cap reached, proceeding with current DOM.',
       timestamp: now(),
     });
   }
@@ -630,8 +635,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         tokenEstimate: vdomResult.tokenEstimate,
       };
 
-      timings.total = Date.now() - pipelineStart;
+      const saveStart = Date.now();
       await step('8-session-save', () => saveSession({ ...sessionState, timings }));
+      timings.session = Date.now() - saveStart;
+      timings.total = Date.now() - pipelineStart;
       window.happyDOM.close();
 
       const ts = now();
@@ -660,7 +667,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       return {
         sessionId: `sess:${sessionId}`,
         gdgMap: vdomResult.gdgMap,
-        domDelta: liveHtml,
+        domDelta: dd(liveHtml),
         confidence,
         confidenceDeductions: deductions,
         jsErrors,
@@ -792,6 +799,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   }
 
   // ── Step 7: Confidence scoring ────────────────────────────────────────────────
+  if (skippedExternalCss && layoutMap.size > 0) {
+    // Geometry came from inline styles and defaults, not the site's
+    // stylesheets. Say so in the score instead of silently approximating.
+    layoutDeductions.push({ reason: 'external stylesheets not loaded, layout approximate', amount: 0.05 });
+  }
   if (jsExecutionTimedOut) {
     layoutDeductions.push({ reason: 'JS execution timeout, partial DOM', amount: 0.15 });
   }
@@ -832,7 +844,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
       emit.emit(sessionId, 'tier', { tier: 'cache' });
       console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache source=${cacheResult.source}`);
-      return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: cached.html, confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, timings };
+      return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, timings };
     }
   }
 
@@ -849,8 +861,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     tokenEstimate: gdg.tokenEstimate,
   };
 
-  timings.total = Date.now() - pipelineStart;
+  const saveStart = Date.now();
   await step('8-session-save', () => saveSession({ ...sessionState, timings }));
+  timings.session = Date.now() - saveStart;
+  timings.total = Date.now() - pipelineStart;
 
   window.happyDOM.close();
 
@@ -902,7 +916,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   return {
     sessionId: `sess:${sessionId}`,
     gdgMap: gdg.map,
-    domDelta: liveHtml,
+    domDelta: dd(liveHtml),
     confidence,
     confidenceDeductions: deductions,
     jsErrors,

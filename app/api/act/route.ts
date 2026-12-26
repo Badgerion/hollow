@@ -46,7 +46,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   try {
     // Load the persisted DOM and apply the action
-    const { window, document, vitality } = await buildDOM(session.html, session.url);
+    // Act needs real click handlers, so external bundles load here even on
+    // SSR-rich pages where perceive skips them for speed.
+    const { window, document, vitality } = await buildDOM(session.html, session.url, { externalResources: 'full' });
     const jsErrors = vitality.getErrors();
 
     const action = body.action;
@@ -106,7 +108,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       try {
         await Promise.race([
           window.happyDOM.waitUntilComplete(),
-          new Promise<void>(resolve => setTimeout(resolve, 5000)),
+          new Promise<void>(resolve => setTimeout(resolve, 2500)),
         ]);
       } catch { /* ignore */ }
 
