@@ -115,23 +115,20 @@ interface SessionIndexEntry {
   updatedAt: number;
 }
 
-const SESSIONS_INDEX_KEY = 'hollow:sessions-index';
+const SESSIONS_INDEX_PREFIX = 'hollow:session-index:';
 const MAX_INDEX_ENTRIES = 50;
 
-/** Update the sessions index used by GET /api/sessions. Uses only get/set. */
+/** Write this session's index entry. One SET, no read-modify-write of a
+ * shared index key on every save (that GET+SET pair was half the Redis
+ * commands in the save path). listSessions scans the entry keys. */
 async function updateSessionsIndex(state: SessionState): Promise<void> {
-  if (!hasRedis()) return; // local dev uses memStore enumeration
+  if (!hasRedis()) return;
   try {
-    const redis = getRedis();
-    // Both Upstash and ioredis adapters auto-parse JSON on get()
-    const existing = await redis.get<SessionIndexEntry[]>(SESSIONS_INDEX_KEY);
-    let index: SessionIndexEntry[] = Array.isArray(existing) ? existing : [];
-    // Remove stale entry for this session, append fresh one
-    index = index.filter(e => e.sessionId !== state.sessionId);
-    index.push({ sessionId: state.sessionId, url: state.url, tier: state.tier, confidence: state.confidence, updatedAt: state.updatedAt });
-    // Cap at MAX_INDEX_ENTRIES (newest wins)
-    if (index.length > MAX_INDEX_ENTRIES) index = index.slice(-MAX_INDEX_ENTRIES);
-    await redis.set(SESSIONS_INDEX_KEY, JSON.stringify(index), { ex: SESSION_TTL });
+    const entry: SessionIndexEntry = {
+      sessionId: state.sessionId, url: state.url, tier: state.tier,
+      confidence: state.confidence, updatedAt: state.updatedAt,
+    };
+    await getRedis().set(`${SESSIONS_INDEX_PREFIX}${state.sessionId}`, JSON.stringify(entry), { ex: SESSION_TTL });
   } catch (err) {
     console.error('[hollow/session] sessions index update failed (non-fatal):', err instanceof Error ? err.message : err);
   }
@@ -209,15 +206,22 @@ export async function listSessions(): Promise<Pick<SessionState, 'sessionId' | '
   }
 
   try {
-    const index = await getRedis().get<SessionIndexEntry[]>(SESSIONS_INDEX_KEY);
-    if (!Array.isArray(index)) return [];
-    return index.map(e => ({
-      sessionId: e.sessionId,
-      url: e.url,
-      tier: e.tier as SessionState['tier'],
-      confidence: e.confidence,
-      updatedAt: e.updatedAt,
-    }));
+    const redis = getRedis();
+    const keys = await redis.keys(`${SESSIONS_INDEX_PREFIX}*`);
+    const entries = await Promise.all(
+      keys.slice(0, 200).map(k => redis.get<SessionIndexEntry>(k).catch(() => null))
+    );
+    return entries
+      .filter((e): e is SessionIndexEntry => !!e && typeof e === 'object')
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_INDEX_ENTRIES)
+      .map(e => ({
+        sessionId: e.sessionId,
+        url: e.url,
+        tier: e.tier as SessionState['tier'],
+        confidence: e.confidence,
+        updatedAt: e.updatedAt,
+      }));
   } catch {
     return [];
   }

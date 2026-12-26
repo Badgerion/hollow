@@ -71,17 +71,37 @@ function localEmitter(): InProcessEmitter {
 
 // ── Redis publish (production) ─────────────────────────────────────────────────
 
-async function redisPublish(sessionId: string, event: string, data: unknown): Promise<void> {
+// Events are buffered per session and flushed as one multi-value RPUSH.
+// Publishing each emit separately cost about 15 Redis commands per perceive
+// (plus a full-HTML dom_delta payload), and Redis latency grew per request
+// on a warm instance. Batching cuts that to a handful of commands.
+const eventBuffers = new Map<string, QueuedEvent[]>();
+const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const FLUSH_MS = 400;
+
+async function flushEvents(sessionId: string): Promise<void> {
+  const buffered = eventBuffers.get(sessionId);
+  eventBuffers.delete(sessionId);
+  flushTimers.delete(sessionId);
+  if (!buffered || buffered.length === 0) return;
   const redis = getRedis('events');
   const key = EVENTS_KEY(sessionId);
-  const payload: QueuedEvent = { event, data, ts: Date.now() };
-  // RPUSH returns the new list length — use it for free instead of a second LLEN call
-  // @upstash/redis auto-serialises objects to JSON on write, auto-parses on read
-  const listLen = await redis.rpush(key, payload);
-  // Expire once, when the list is created. Expiring on every event doubled
-  // the command count on the events connection for no benefit.
-  if (listLen === 1) await redis.expire(key, EVENTS_TTL_S);
-  console.log(`[hollow/sse] publish event="${event}" key=${key} list-length=${listLen}`);
+  const listLen = await redis.rpush(key, ...buffered) as number;
+  // Expire once, when the list is created.
+  if (listLen === buffered.length) await redis.expire(key, EVENTS_TTL_S);
+}
+
+function redisPublish(sessionId: string, event: string, data: unknown): void {
+  const buffered = eventBuffers.get(sessionId) ?? [];
+  buffered.push({ event, data, ts: Date.now() });
+  eventBuffers.set(sessionId, buffered);
+  if (!flushTimers.has(sessionId)) {
+    flushTimers.set(sessionId, setTimeout(() => {
+      flushEvents(sessionId).catch(err =>
+        console.error('[hollow/sse] redis publish error:', err)
+      );
+    }, FLUSH_MS));
+  }
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────
@@ -95,11 +115,10 @@ export function getEmitter() {
   return {
     emit(sessionId: string, event: string, data: unknown): void {
       if (hasRedis()) {
-        // Fire-and-forget — pipeline doesn't block on network I/O.
-        // Events land in Redis; the stream route picks them up on the next poll.
-        redisPublish(sessionId, event, data).catch(err =>
-          console.error('[hollow/sse] redis publish error:', err)
-        );
+        // Buffered and flushed as one RPUSH; pipeline never blocks on it.
+        // The stream route picks events up on the next poll, and Mirror
+        // polling covers any flush delayed by a frozen function instance.
+        redisPublish(sessionId, event, data);
       } else {
         localEmitter().emit(sessionId, event, data);
       }
