@@ -58,7 +58,7 @@ function makeUpstashClient(): RedisClient {
 
 // Cache the ioredis connection on globalThis so it persists across hot-reloads
 // without opening new TCP connections each time.
-const g = global as typeof globalThis & { __hollowIORedis?: Record<string, IORedisCtor> };
+const g = global as typeof globalThis & { __hollowIORedis?: Record<string, IORedisCtor>; __hollowRedisLastError?: string };
 
 function makeIORedisClient(role: string): RedisClient {
   // One connection per role. SSE event publishes are fire-and-forget and
@@ -86,6 +86,7 @@ function makeIORedisClient(role: string): RedisClient {
       retryStrategy: (times: number) => (times > 3 ? null : Math.min(times * 200, 1000)),
     });
     g.__hollowIORedis[role].on('error', (err: Error) => {
+      g.__hollowRedisLastError = err.message;
       console.error(`[hollow/redis] ioredis (${role}) error:`, err.message);
     });
   }
@@ -118,6 +119,10 @@ function makeIORedisClient(role: string): RedisClient {
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /** True when any Redis configuration is present in the environment. */
+export function lastRedisError(): string | null {
+  return g.__hollowRedisLastError ?? null;
+}
+
 export function hasRedis(): boolean {
   return !!(
     ((process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL) &&
