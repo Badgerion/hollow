@@ -82,10 +82,55 @@ function looksLikeUrl(s: string) {
 
 function injectHollowScript(html: string, sessionUrl?: string): string {
   const baseTag = sessionUrl && sessionUrl !== '—' ? `<base href="${sessionUrl}">` : '';
+  /* Ghost DOM base skin. Two layers, both zero-specificity via :where()
+     so any rule the page itself ships wins over ours:
+     1. A floor that always applies (media cannot overflow the pane).
+     2. A dark readable skin scoped to html.hollow-skin, which the script
+        below only enables when the page rendered unstyled (default serif
+        font and transparent body background, e.g. Brave Search results,
+        whose CSS never applies in the Ghost DOM). Pages with working CSS
+        (BBC, HN) never get the class and render exactly as before.
+     No !important anywhere: on a truly unstyled page there is nothing to
+     fight, and if page CSS arrives late it should override the skin. */
+  const style = `<style data-hollow-skin>
+:where(img,video,iframe,embed,object){max-width:100%}
+:where(html.hollow-skin){color-scheme:dark;background:#0d0d1a}
+:where(html.hollow-skin) :where(body){background:#0d0d1a;color:#e8e8f2;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.6;margin:0 auto;padding:28px 36px 64px;max-width:1080px}
+:where(html.hollow-skin) :where(a){color:#5eead4;text-decoration:none}
+:where(html.hollow-skin) :where(a:hover){text-decoration:underline}
+:where(html.hollow-skin) :where(a:visited){color:#c4b5fd}
+:where(html.hollow-skin) :where(h1,h2,h3,h4){color:#ffffff;line-height:1.25;margin:1em 0 .45em}
+:where(html.hollow-skin) :where(h1){font-size:30px}
+:where(html.hollow-skin) :where(h2){font-size:24px}
+:where(html.hollow-skin) :where(h3){font-size:19px}
+:where(html.hollow-skin) :where(p,li){margin:.5em 0}
+:where(html.hollow-skin) :where(ul,ol){padding-left:1.4em}
+:where(html.hollow-skin) :where(small){color:#a5a5c0}
+:where(html.hollow-skin) :where(input,textarea,select){background:#17172b;color:#f2f2fa;border:1px solid #34345a;border-radius:8px;padding:9px 12px;font:inherit}
+:where(html.hollow-skin) :where(input[type="search"],input[type="text"]){width:min(560px,90%)}
+:where(html.hollow-skin) :where(button,input[type="submit"],input[type="button"]){background:#134e4a;color:#ccfbf1;border:1px solid #0d9488;border-radius:8px;padding:7px 14px;cursor:pointer;font:inherit}
+:where(html.hollow-skin) :where(img){height:auto;border-radius:6px}
+:where(html.hollow-skin) :where(svg){max-width:28px;max-height:28px}
+:where(html.hollow-skin) :where(table){border-collapse:collapse}
+:where(html.hollow-skin) :where(td,th){border:1px solid #2c2c4a;padding:6px 10px}
+:where(html.hollow-skin) :where(hr){border:0;border-top:1px solid #2c2c4a}
+:where(html.hollow-skin) :where(code,pre){background:#17172b;border-radius:6px}
+:where(html.hollow-skin) :where(pre){padding:12px;overflow:auto}
+</style>`;
   const script = `<script>
 (function(){
   var SEL='a[href],button,input,select,textarea,[role="button"],[onclick],[tabindex]:not([tabindex="-1"])';
+  function applySkinIfUnstyled(){
+    if(!document.body)return;
+    var cs=window.getComputedStyle(document.body);
+    var ff=(cs.fontFamily||'').toLowerCase();
+    var defaultFont=ff===''||ff==='serif'||ff.indexOf('times')===0;
+    var bg=cs.backgroundColor||'';
+    var transparentBg=bg===''||bg==='transparent'||bg==='rgba(0, 0, 0, 0)';
+    if(defaultFont&&transparentBg)document.documentElement.classList.add('hollow-skin');
+  }
   function init(){
+    applySkinIfUnstyled();
     var els=Array.from(document.querySelectorAll(SEL));
     els.forEach(function(el,i){
       var r=el.getBoundingClientRect();if(r.width===0&&r.height===0)return;
@@ -116,6 +161,10 @@ function injectHollowScript(html: string, sessionUrl?: string): string {
 })();
 <\/script>`;
   let result = html;
+  /* Skin style goes first in <head> so page stylesheets after it win any
+     equal-specificity tie; base tag placement is unchanged. */
+  if (/<head[^>]*>/i.test(result)) result = result.replace(/<head[^>]*>/i, m => m + style);
+  else result = style + result;
   if (baseTag) {
     if (result.includes('</head>')) result = result.replace('</head>', baseTag + '</head>');
     else if (result.includes('<head>')) result = result.replace('<head>', '<head>' + baseTag);
