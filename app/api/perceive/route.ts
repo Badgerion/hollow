@@ -71,10 +71,22 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   // Validate URL format only when a URL was supplied
   if (body.url) {
+    let parsed: URL;
     try {
-      new URL(body.url);
+      parsed = new URL(body.url);
     } catch {
       return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
+    }
+    // SSRF guard: only http(s), and never loopback / private / link-local
+    // literal hosts. (DNS rebinding is out of scope for this check.)
+    const host = parsed.hostname.toLowerCase();
+    const privateHost =
+      host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') ||
+      /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
+      host === '::1' || host === '0.0.0.0';
+    if (!['http:', 'https:'].includes(parsed.protocol) || privateHost) {
+      return NextResponse.json({ error: 'URL not allowed' }, { status: 400 });
     }
   }
 

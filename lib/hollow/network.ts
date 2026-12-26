@@ -125,8 +125,17 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
  * WAF blocks are retried once with minimal headers before giving up.
  */
 export async function fetchUrl(url: string): Promise<FetchResult> {
-  // Attempt got-scraping for proper TLS fingerprinting
+  // Attempt got-scraping for proper TLS fingerprinting. It does not honor
+  // HTTP(S)_PROXY env vars, and a proxied environment makes its direct TLS
+  // socket fail with an unhandled EPROTO that crashes the process, so skip
+  // it entirely when a proxy is configured and use native fetch instead.
+  const proxyConfigured = !!(
+    process.env.HTTPS_PROXY || process.env.https_proxy ||
+    process.env.HTTP_PROXY || process.env.http_proxy ||
+    process.env.ALL_PROXY || process.env.all_proxy
+  );
   try {
+    if (proxyConfigured) throw new Error('proxy configured, skipping got-scraping');
     const { gotScraping } = await import('got-scraping');
     const response = await gotScraping({
       url,
@@ -163,6 +172,10 @@ export async function fetchUrl(url: string): Promise<FetchResult> {
       usedGotScraping: false,
     };
     return await validateAndRetry(result, url);
+  } catch (err) {
+    if (err instanceof NetworkFetchError) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new NetworkFetchError('fetch_failed', undefined, `Fetch failed: ${message}`);
   } finally {
     clearTimeout(timer);
   }

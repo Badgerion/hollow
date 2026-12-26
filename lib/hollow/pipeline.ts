@@ -289,9 +289,17 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   let html: string;
   let finalUrl: string;
 
-  const existingSession = await step('1-load-session', () =>
-    req.sessionId ? loadSession(req.sessionId) : Promise.resolve(null)
+  const loadedSession = await step('1-load-session', () =>
+    req.sessionId ? loadSession(sessionId) : Promise.resolve(null)
   );
+  // A session only resumes when no new target was given. If the caller
+  // supplied html (act mutation) or a different url (navigate), that input
+  // wins over the stored page; the session record is still reused for state.
+  const existingSession =
+    loadedSession && !req.html && (!req.url || req.url === loadedSession.url)
+      ? loadedSession
+      : null;
+  const priorSession = loadedSession;
 
   if (existingSession) {
     html = existingSession.html;
@@ -377,7 +385,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         if (raw.kind === 'cache') {
           console.log(`[hollow/pipeline] 1-race: cache fast-route resolved in ${raceMs}ms — processing HTML`);
           const cached = await step('1c-cache-pipeline', () =>
-            processCachedHtml(raw.cacheResult, req.url!, sessionId, existingSession)
+            processCachedHtml(raw.cacheResult, req.url!, sessionId, priorSession)
           );
 
           if (cached.confidence >= RACE_MIN_CONFIDENCE) {
@@ -501,8 +509,8 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     const tier = 'text' as const;
 
     const sessionState: SessionState = {
-      ...(existingSession
-        ? bumpSession(existingSession, html)
+      ...(priorSession
+        ? bumpSession(priorSession, html, finalUrl)
         : newSession(sessionId, finalUrl, html)),
       gdgMap: textResult.gdgMap,
       confidence,
@@ -561,7 +569,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   if (jsExecutionTimedOut) {
     emit.emit(sessionId, 'log_entry', {
       tag: 'WARN',
-      message: 'JS execution timeout (10s) — proceeding with partial DOM.',
+      message: 'JS execution timeout (5s), proceeding with partial DOM.',
       timestamp: now(),
     });
   }
@@ -606,8 +614,8 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       const liveHtml = document.documentElement?.outerHTML ?? html;
 
       const sessionState: SessionState = {
-        ...(existingSession
-          ? bumpSession(existingSession, liveHtml)
+        ...(priorSession
+          ? bumpSession(priorSession, liveHtml, finalUrl)
           : newSession(sessionId, finalUrl, liveHtml)),
         gdgMap: vdomResult.gdgMap,
         confidence,
@@ -687,7 +695,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   const gridMeta = new Map<Element, { col: number; row: number }>();
   const gridColCounts = new Map<Element, number>();
 
-  await step('5-grid-resolver', async () => {
+  // Grid resolution needs Yoga boxes for containers; when layout was
+  // skipped for a large page there are none, and walking every element
+  // resolving styles is the single most expensive step on big pages.
+  if (layoutMap.size > 0) await step('5-grid-resolver', async () => {
     function resolveGridContainers(el: Element): void {
       const styles = resolveStyles(el, window);
       const isGrid = styles.display === 'grid' || styles.display === 'inline-grid';
@@ -744,7 +755,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   // ── Step 7: Confidence scoring ────────────────────────────────────────────────
   if (jsExecutionTimedOut) {
-    layoutDeductions.push({ reason: 'JS execution timeout — partial DOM', amount: 0.15 });
+    layoutDeductions.push({ reason: 'JS execution timeout, partial DOM', amount: 0.15 });
+  }
+  if (gdg.actionableCount === 0) {
+    layoutDeductions.push({ reason: 'no actionable elements found in map', amount: 0.50 });
   }
 
   const { score, deductions, tier } = await step('7-confidence', () =>
@@ -762,12 +776,12 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     console.log('[hollow/pipeline] 7b: consent wall detected, triggering cache bypass');
   }
 
-  if (!req.html && (confidence < 0.5 || consentWall) && isReadOnlyUrl(finalUrl)) {
+  if (!req.html && (confidence < 0.5 || (consentWall && gdg.actionableCount < 10)) && isReadOnlyUrl(finalUrl)) {
     const cacheResult = await step('7b-cache-bypass', () => tryCacheBypass(finalUrl, 'Cache fallback'));
     if (cacheResult) {
       window.happyDOM.close();
       const cached = await step('7b-cache-pipeline', () =>
-        processCachedHtml(cacheResult, finalUrl, sessionId, existingSession)
+        processCachedHtml(cacheResult, finalUrl, sessionId, priorSession)
       );
       const cTs = now();
       const source = cacheResult.source === 'bing' ? 'Bing Cache' : 'Wayback Machine';
@@ -787,8 +801,8 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   const liveHtml = document.documentElement?.outerHTML ?? html;
 
   const sessionState: SessionState = {
-    ...(existingSession
-      ? bumpSession(existingSession, liveHtml)
+    ...(priorSession
+      ? bumpSession(priorSession, liveHtml, finalUrl)
       : newSession(sessionId, finalUrl, liveHtml)),
     gdgMap: gdg.map,
     confidence,

@@ -52,7 +52,17 @@ export function scoreConfidence(
     ABSOLUTE_FIXED_CAP
   );
 
-  const deductions: ConfidenceDeduction[] = [...other];
+  const cappedOther: ConfidenceDeduction[] = [];
+  let transformTotal = 0;
+  let cssVarTotal = 0;
+  for (const d of other) {
+    if (d.reason.startsWith('transform on')) transformTotal += d.amount;
+    else if (d.reason.startsWith('unresolved CSS variable')) cssVarTotal += d.amount;
+    else cappedOther.push(d);
+  }
+  if (transformTotal > 0) cappedOther.push({ reason: 'transform elements (capped at 0.15)', amount: Math.min(transformTotal, 0.15) });
+  if (cssVarTotal > 0) cappedOther.push({ reason: 'unresolved CSS variables (capped at 0.15)', amount: Math.min(cssVarTotal, 0.15) });
+  const deductions: ConfidenceDeduction[] = cappedOther;
 
   if (absoluteFixedTotal > 0) {
     deductions.push({
@@ -61,11 +71,12 @@ export function scoreConfidence(
     });
   }
 
-  // Each JS error is a -0.10 deduction
-  for (const error of jsErrors) {
+  // JS errors: -0.10 each, capped so a noisy bundle cannot floor the score
+  // for an otherwise usable map (same treatment as absolute/fixed above).
+  if (jsErrors.length > 0) {
     deductions.push({
-      reason: `JS error: ${error.type}`,
-      amount: DEDUCTION.JS_ERROR,
+      reason: `JS errors (${jsErrors.length}, capped at 0.30)`,
+      amount: Math.min(jsErrors.length * DEDUCTION.JS_ERROR, 0.30),
     });
   }
 

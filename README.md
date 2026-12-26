@@ -280,4 +280,4 @@ Most valuable right now:
 
 ## License
 
-Apache 2.0 for personal use, research, open source, and internal business use. Reach out if you need a commercial license.
+Apache 2.0. See [LICENSE](LICENSE).

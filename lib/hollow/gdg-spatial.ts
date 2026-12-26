@@ -36,15 +36,22 @@ export function buildElementTree(
   gridLayouts: Map<Element, LayoutBox>,
   parentContext: LayoutContext,
   gridMeta: Map<Element, { col: number; row: number }>,
-  gridColCounts: Map<Element, number>
+  gridColCounts: Map<Element, number>,
+  structureOnly = false
 ): ElementLayout | null {
   if (!isLayoutElement(el)) return null;
 
   // Prefer grid layout over Yoga layout for grid children
-  const box = gridLayouts.get(el) ?? layoutMap.get(el);
-  if (!box) return null;
+  // Structure-only fallback: when layout was skipped (page over the Yoga
+  // element cap) or an element has no box, still emit it with zero geometry
+  // so actionable IDs and text survive instead of an empty map.
+  const box = gridLayouts.get(el) ?? layoutMap.get(el) ?? { x: 0, y: 0, width: 0, height: 0 };
 
-  const styles = resolveStyles(el, win);
+  // Structure-only mode (layout skipped on large pages): resolving computed
+  // styles per element is the dominant cost and buys nothing without boxes.
+  const styles = structureOnly
+    ? ({ display: 'block', visibility: 'visible', position: 'static', transform: 'none', flexDirection: 'row' } as ReturnType<typeof resolveStyles>)
+    : resolveStyles(el, win);
   if (styles.visibility === 'hidden' || styles.display === 'none') return null;
 
   const tag = el.tagName.toLowerCase();
@@ -93,7 +100,7 @@ export function buildElementTree(
   // Recurse into children
   for (const child of Array.from(el.children)) {
     const childLayout = buildElementTree(
-      child, win, layoutMap, gridLayouts, myContext, gridMeta, gridColCounts
+      child, win, layoutMap, gridLayouts, myContext, gridMeta, gridColCounts, structureOnly
     );
     if (childLayout) layout.children.push(childLayout);
   }
@@ -267,8 +274,9 @@ export function generateGDGSpatial(
   const elements = new Map<number, ElementLayout>();
   const roots: ElementLayout[] = [];
 
+  const structureOnly = layoutMap.size === 0 && gridLayouts.size === 0;
   for (const child of Array.from(body.children)) {
-    const layout = buildElementTree(child, win, layoutMap, gridLayouts, 'block', gridMeta, gridColCounts);
+    const layout = buildElementTree(child, win, layoutMap, gridLayouts, 'block', gridMeta, gridColCounts, structureOnly);
     if (layout) roots.push(layout);
   }
 
@@ -280,7 +288,7 @@ export function generateGDGSpatial(
   for (const root of roots) collect(root);
 
   // Detect fixed/sticky header before rendering so we can annotate the map
-  const hasFixedHeader = hasFixedOrStickyHeader(body, win);
+  const hasFixedHeader = structureOnly ? false : hasFixedOrStickyHeader(body, win);
 
   // Render the text tree
   const lines: string[] = [`[Viewport: ${VIEWPORT_WIDTH}x${VIEWPORT_HEIGHT}]`];

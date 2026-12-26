@@ -92,9 +92,15 @@ const DEFAULTS: ComputedStyles = {
  * catches handle per-property failures; this catches everything else so the
  * pipeline never crashes on a single bad element.
  */
+const styleCache = new WeakMap<Element, ComputedStyles>();
+
 export function resolveStyles(el: Element, win: Window): ComputedStyles {
+  const cached = styleCache.get(el);
+  if (cached) return cached;
   try {
-    return resolveStylesInner(el, win);
+    const styles = resolveStylesInner(el, win);
+    styleCache.set(el, styles);
+    return styles;
   } catch (err) {
     console.warn(
       '[hollow/css-resolver] resolveStyles escaped inner catches — returning defaults:',

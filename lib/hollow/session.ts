@@ -159,9 +159,10 @@ export function newSession(sessionId: string, url: string, html: string): Sessio
   };
 }
 
-export function bumpSession(state: SessionState, html: string): SessionState {
+export function bumpSession(state: SessionState, html: string, url?: string): SessionState {
   return {
     ...state,
+    ...(url ? { url } : {}),
     html,
     updatedAt: Date.now(),
     stepCount: state.stepCount + 1,

@@ -24,14 +24,25 @@ const VIEWPORT_HEIGHT = parseInt(process.env.HOLLOW_VIEWPORT_HEIGHT ?? '800', 10
 export async function buildDOM(html: string, url: string): Promise<DOMResult> {
   const vitality = createVitalityMonitor();
 
+  // Happy DOM loads subresources with direct sockets and ignores
+  // HTTP(S)_PROXY, which crashes the process with unhandled EPROTO in
+  // proxied environments. Disable file loading there; inline scripts and
+  // styles still run, and SSR HTML carries the structure.
+  const proxyConfigured = !!(
+    process.env.HTTPS_PROXY || process.env.https_proxy ||
+    process.env.HTTP_PROXY || process.env.http_proxy ||
+    process.env.ALL_PROXY || process.env.all_proxy
+  );
+
   const window = new Window({
     url,
     width: VIEWPORT_WIDTH,
     height: VIEWPORT_HEIGHT,
     settings: {
-      disableJavaScriptFileLoading: false,
+      disableJavaScriptFileLoading: proxyConfigured,
       disableJavaScriptEvaluation: false,
-      disableCSSFileLoading: false,
+      disableCSSFileLoading: proxyConfigured,
+      handleDisabledFileLoadingAsSuccess: true,
       enableFileSystemHttpRequests: false,
     },
   });
@@ -153,19 +164,21 @@ export async function buildDOM(html: string, url: string): Promise<DOMResult> {
   // Wait for microtasks, timers, and pending scripts to settle.
   // Cap at JS_EXECUTION_TIMEOUT ms so complex bundles don't exhaust Vercel's
   // 60s function limit. On timeout we proceed with the partial DOM.
-  const JS_EXECUTION_TIMEOUT = 10_000;
+  const JS_EXECUTION_TIMEOUT = 5_000;
   let jsExecutionTimedOut = false;
 
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
-    setTimeout(() => {
+    timeoutHandle = setTimeout(() => {
       jsExecutionTimedOut = true;
-      console.log('[hollow/dom] JS execution timeout after 10s — proceeding with partial DOM');
+      console.log('[hollow/dom] JS execution timeout after 5s, proceeding with partial DOM');
       resolve();
     }, JS_EXECUTION_TIMEOUT);
   });
 
   try {
     await Promise.race([window.happyDOM.waitUntilComplete(), timeoutPromise]);
+    if (timeoutHandle) clearTimeout(timeoutHandle);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     vitality.capture(message);

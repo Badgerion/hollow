@@ -101,10 +101,28 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
       }
 
-      // Wait for any JS reactions
+      // Wait for any JS reactions, capped so a page with pending timers
+      // or long-polling cannot hang the action indefinitely.
       try {
-        await window.happyDOM.waitUntilComplete();
+        await Promise.race([
+          window.happyDOM.waitUntilComplete(),
+          new Promise<void>(resolve => setTimeout(resolve, 5000)),
+        ]);
       } catch { /* ignore */ }
+
+      // Clicking a link navigates: Happy DOM does not perform navigation
+      // itself, so resolve the href and perceive the target page.
+      if (action.type === 'click') {
+        const href = target.getAttribute?.('href');
+        if (href && !href.startsWith('#') && !href.startsWith('javascript:')) {
+          const targetUrl = new URL(href, session.url).toString();
+          window.happyDOM.close();
+          return NextResponse.json(
+            await perceive({ url: targetUrl, sessionId }),
+            { status: 200 }
+          );
+        }
+      }
     }
 
     // Emit ACT event for Matrix Mirror highlight before re-perception
@@ -117,11 +135,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       });
     }
 
+    // Capture the mutated DOM before closing. Re-perceiving by URL alone
+    // would refetch the original page and discard fill/click state.
+    const mutatedHtml = document.documentElement?.outerHTML ?? session.html;
     window.happyDOM.close();
 
-    // Re-run perception on the mutated session
     const intervention = body.intervention;
     const result = await perceive({
+      html: mutatedHtml,
       url: session.url,
       sessionId,
     });
