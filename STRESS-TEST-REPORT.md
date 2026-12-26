@@ -183,3 +183,63 @@ Commits are local in ~/workspace/hollow-fix. Not pushed: gh is not logged
 in on this machine and no push was authorized. To ship: `gh auth login`
 once, then `git push origin main` from ~/workspace/hollow-fix, then deploy
 on Vercel (or let the Git integration deploy) and re-run the live matrix.
+
+## Post-deploy follow-up (Dec 25, 2026 evening MST)
+
+First fix commit 6b52498 was pushed and deployed. Live re-test showed
+react.dev fixed (11.4s, partial, conf 0.60, 144 actionable, but fake
+x:0 y:0 w:0 h:0 boxes) and BBC still empty (14.5s, partial, conf 0.15,
+20-char map). GitHub license API still returned NOASSERTION.
+
+### Root cause: BBC
+
+Not consent, not routing, not the structure-only fallback. The live
+response domDelta proved it: after Happy DOM executed BBC's external JS,
+body contained exactly one element, an empty div#__next, zero anchors.
+BBC's React hydration wipes the server-rendered content inside Happy DOM
+(JS errors plus the 5s execution timeout), so the spatial pipeline had
+nothing to map: elementCount 1, actionableCount 0. Locally this never
+reproduced because external JS/CSS loading is disabled behind this
+machine's proxy, so SSR content survived and BBC gave 190 actionable.
+
+### Fixes in 5bd30a5
+
+1. Empty-map guard in pipeline step 6b: when the spatial map yields zero
+   actionable elements, fall back to text extraction of the originally
+   fetched HTML and label the map as such. Tier becomes text, deduction
+   0.15, cache bypass skipped, session stores the original HTML instead
+   of the wiped DOM. Same guard added to the cached-HTML path.
+2. Structure-only maps now say so in the header and omit coordinates
+   entirely instead of printing fake 0,0,0,0 boxes. Actionable lines
+   carry href where present.
+3. LICENSE replaced with the canonical Apache 2.0 text from GitHub's
+   license API, copyright line filled in the appendix. The old file was
+   a paraphrase of Apache terms throughout, which is why licensee
+   detection failed. Terms unchanged in substance: Apache 2.0, period.
+
+### Verification
+
+Local: tsc clean, build passes, test:perceive passes. Simulated
+hydration wipe (script clears the content div) now returns text tier,
+3 actionable, instead of an empty map. BBC local 7.1s, 190 actionable,
+structure-only header present, zero fake boxes. react.dev local 1.1s,
+144 actionable. HN 0.6s text conf 0.95. GitHub login 0.8s conf 0.95,
+33 actionable.
+
+Live after Vercel deploy of 5bd30a5, two runs each:
+- bbc.com/news: 15.2s and 15.5s, tier text, conf 0.50, 200 actionable
+  links, 22111 map chars. Was 14.5s, conf 0.15, 0 actionable, 20 chars.
+- react.dev: 11.7s and 11.4s, tier partial, conf 0.60, 144 actionable,
+  24192 map chars, structure-only header, zero fake coordinate boxes.
+- License API: spdx_id now Apache-2.0.
+
+### Remaining
+
+- BBC and react.dev live latency is still 11 to 16s, dominated by
+  external subresource loading and the 5s JS wait. Content is correct
+  now, speed is not.
+- Text fallback IDs are link-order only, so act elementId resolution
+  (interactive-element order) can mismatch on fallback sessions, same
+  pre-existing issue as the text tier.
+- Items 3 to 9 above still stand. Item 2 is now labeled honestly but
+  geometry on large pages is still absent.
