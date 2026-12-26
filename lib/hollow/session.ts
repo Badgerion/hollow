@@ -163,6 +163,8 @@ export async function saveSession(state: SessionState): Promise<SaveSessionTimin
     (async () => { const t = Date.now(); await updateSessionsIndex(state); indexMs = Date.now() - t; })(),
   ]).then(() => {
     console.log(`[hollow/session] save compress=${compressMs}ms kv=${kvMs}ms index=${indexMs}ms bytes=${stored.length}`);
+  }).catch(err => {
+    console.error('[hollow/session] persist failed:', err instanceof Error ? err.message : err);
   });
 
   // Redis latency on the deployed instance grows per request (measured
@@ -171,8 +173,19 @@ export async function saveSession(state: SessionState): Promise<SaveSessionTimin
   // waitUntil keeps the function alive until the write settles; locally
   // there is no freeze, so await it directly.
   if (process.env.VERCEL && hasRedis()) {
-    waitUntil(persist);
-    return { compressMs, kvMs: 0, indexMs: 0, deferred: true };
+    // Give Redis a bounded chance to land before responding (it usually
+    // does in a few hundred ms on a fresh instance); if it is in its slow
+    // regime, hand the remainder to waitUntil instead of blocking.
+    // Pure deferral was measured losing writes, so never defer blindly.
+    const landed = await Promise.race([
+      persist.then(() => true),
+      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 800)),
+    ]);
+    if (!landed) {
+      waitUntil(persist);
+      return { compressMs, kvMs: 0, indexMs: 0, deferred: true };
+    }
+    return { compressMs, kvMs, indexMs };
   }
   await persist;
   return { compressMs, kvMs, indexMs };
