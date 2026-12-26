@@ -212,8 +212,15 @@ async function processCachedHtml(
 
   const source = cacheResult.source === 'bing' ? 'Bing Cache' : 'Wayback Machine';
   const cacheHeader = `[CACHE: ${source} snapshot from ${cacheResult.cacheDate}]\n[Note: content may be out of date]\n\n`;
-  const gdgMap = cacheHeader + cGdg.map;
-  const confidence = 0.70;
+  // Empty spatial map is never acceptable: fall back to text extraction.
+  const cText = cGdg.actionableCount === 0
+    ? generateTextTierGDG(cacheResult.html, finalUrl)
+    : null;
+  const useText = !!cText && cText.actionableCount > 0;
+  const gdgMap = cacheHeader + (useText
+    ? '[Note: spatial map empty, showing text extraction of cached HTML]\n\n' + cText!.gdgMap
+    : cGdg.map);
+  const confidence = useText ? 0.60 : 0.70;
 
   cWin.happyDOM.close();
 
@@ -224,14 +231,14 @@ async function processCachedHtml(
     gdgMap,
     confidence,
     tier: 'cache',
-    tokenEstimate: cGdg.tokenEstimate,
+    tokenEstimate: useText ? cText!.tokenEstimate : cGdg.tokenEstimate,
   };
   await saveSession(sessionState);
 
   return {
     gdgMap, html: cacheResult.html, confidence, tier: 'cache',
-    elementCount: cLayoutMap.size, actionableCount: cGdg.actionableCount,
-    tokenEstimate: cGdg.tokenEstimate, jsErrors: cVit.getErrors(),
+    elementCount: cLayoutMap.size, actionableCount: useText ? cText!.actionableCount : cGdg.actionableCount,
+    tokenEstimate: useText ? cText!.tokenEstimate : cGdg.tokenEstimate, jsErrors: cVit.getErrors(),
     deductions: cDeductions,
   };
 }
@@ -740,7 +747,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   // ── Step 6: GDG Spatial ──────────────────────────────────────────────────────
   const gdgStart = Date.now();
-  const gdg = await step('6-gdg-spatial', () =>
+  let gdg = await step('6-gdg-spatial', () =>
     Promise.resolve(generateGDGSpatial(
       body as unknown as Element,
       window,
@@ -753,6 +760,37 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   timings.gdg = Date.now() - gdgStart;
   console.log(`[hollow/pipeline] 6-gdg-spatial: tokens=${gdg.tokenEstimate} actionable=${gdg.actionableCount}`);
 
+  // ── Step 6b: Empty-map guard ────────────────────────────────────────────────
+  // Live JS can destroy a good server-rendered page: BBC's React hydration
+  // empties #__next inside Happy DOM, leaving one empty div and a viewport
+  // header as the whole map. Locally this never showed because external JS
+  // loading is disabled behind a proxy, so SSR content survived. An empty
+  // map at any tier is unacceptable, so fall back to text extraction of the
+  // originally fetched HTML, which still carries the server-rendered links.
+  let usedTextFallback = false;
+  if (gdg.actionableCount === 0) {
+    const textFallback = generateTextTierGDG(html, finalUrl);
+    if (textFallback.actionableCount > 0) {
+      usedTextFallback = true;
+      gdg = {
+        ...gdg,
+        map: '[Note: spatial map empty after JS execution, showing text extraction of server-rendered HTML]\n\n' + textFallback.gdgMap,
+        actionableCount: textFallback.actionableCount,
+        tokenEstimate: textFallback.tokenEstimate,
+      };
+      layoutDeductions.push({
+        reason: 'spatial map empty after JS execution, text extraction fallback used',
+        amount: 0.15,
+      });
+      console.log(`[hollow/pipeline] 6b-empty-map-guard: text fallback links=${textFallback.actionableCount}`);
+      emit.emit(sessionId, 'log_entry', {
+        tag: 'WARN',
+        message: 'Spatial map empty after JS execution. Returning text extraction of server-rendered HTML.',
+        timestamp: now(),
+      });
+    }
+  }
+
   // ── Step 7: Confidence scoring ────────────────────────────────────────────────
   if (jsExecutionTimedOut) {
     layoutDeductions.push({ reason: 'JS execution timeout, partial DOM', amount: 0.15 });
@@ -761,9 +799,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     layoutDeductions.push({ reason: 'no actionable elements found in map', amount: 0.50 });
   }
 
-  const { score, deductions, tier } = await step('7-confidence', () =>
+  const { score, deductions, tier: scoredTier } = await step('7-confidence', () =>
     Promise.resolve(scoreConfidence(layoutDeductions, jsErrors))
   );
+  const tier = usedTextFallback ? 'text' as const : scoredTier;
   const confidence = Math.round(score * 100) / 100;
   console.log(`[hollow/pipeline] 7-confidence: score=${confidence} tier=${tier}`);
 
@@ -776,7 +815,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     console.log('[hollow/pipeline] 7b: consent wall detected, triggering cache bypass');
   }
 
-  if (!req.html && (confidence < 0.5 || (consentWall && gdg.actionableCount < 10)) && isReadOnlyUrl(finalUrl)) {
+  if (!req.html && !usedTextFallback && (confidence < 0.5 || (consentWall && gdg.actionableCount < 10)) && isReadOnlyUrl(finalUrl)) {
     const cacheResult = await step('7b-cache-bypass', () => tryCacheBypass(finalUrl, 'Cache fallback'));
     if (cacheResult) {
       window.happyDOM.close();
@@ -798,7 +837,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   }
 
   // ── Step 8: Session persistence ───────────────────────────────────────────────
-  const liveHtml = document.documentElement?.outerHTML ?? html;
+  const liveHtml = usedTextFallback ? html : (document.documentElement?.outerHTML ?? html);
 
   const sessionState: SessionState = {
     ...(priorSession

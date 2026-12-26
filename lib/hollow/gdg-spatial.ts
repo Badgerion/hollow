@@ -118,7 +118,7 @@ function coord(label: string, val: number): string {
   return `${label}:${val}`;
 }
 
-function renderElement(el: ElementLayout, indent: string, lines: string[]): void {
+function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
   const tag = el.tag;
   const text = el.text ? ` "${el.text}"` : '';
 
@@ -126,7 +126,13 @@ function renderElement(el: ElementLayout, indent: string, lines: string[]): void
     // Actionable leaf — full coordinate line
     const parts: string[] = [];
 
-    if (el.layoutContext === 'grid' && el.gridCol !== undefined) {
+    if (structureOnly) {
+      // No layout was computed: do not print fake 0,0,0,0 boxes.
+      const label = el.inputType
+        ? `[${el.id}] input:${el.inputType}${el.placeholder ? ` (${el.placeholder})` : ''}`
+        : `[${el.id}] ${tag}${text}`;
+      parts.push(`${indent}${label}${el.href ? `  href:${el.href}` : ''}`);
+    } else if (el.layoutContext === 'grid' && el.gridCol !== undefined) {
       // Grid items: show col position instead of absolute coords
       const label = `[${el.id}] ${tag}${text}`;
       parts.push(`${indent}${pad(label, 30)} col:${el.gridCol}`);
@@ -156,7 +162,7 @@ function renderElement(el: ElementLayout, indent: string, lines: string[]): void
 
   // Render children regardless of whether parent is actionable
   for (const child of el.children) {
-    renderElement(child, indent + '  ', lines);
+    renderElement(child, indent + '  ', lines, structureOnly);
   }
 }
 
@@ -172,7 +178,7 @@ function isContainerBlock(el: ElementLayout): boolean {
   );
 }
 
-function renderContainer(el: ElementLayout, indent: string, lines: string[]): void {
+function renderContainer(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
   if (isContainerBlock(el)) {
     const tag = el.tag;
     let header = `[${tag}`;
@@ -193,21 +199,21 @@ function renderContainer(el: ElementLayout, indent: string, lines: string[]): vo
     lines.push(`${indent}${header}`);
 
     for (const child of el.children) {
-      renderTree(child, indent + '  ', lines);
+      renderTree(child, indent + '  ', lines, structureOnly);
     }
     lines.push(''); // blank line between sections
   } else {
     for (const child of el.children) {
-      renderTree(child, indent, lines);
+      renderTree(child, indent, lines, structureOnly);
     }
   }
 }
 
-function renderTree(el: ElementLayout, indent: string, lines: string[]): void {
+function renderTree(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
   if (el.isActionable && el.id !== null) {
-    renderElement(el, indent, lines);
+    renderElement(el, indent, lines, structureOnly);
   } else {
-    renderContainer(el, indent, lines);
+    renderContainer(el, indent, lines, structureOnly);
   }
 }
 
@@ -258,6 +264,7 @@ export interface GDGSpatialOutput {
   actionableCount: number;
   tokenEstimate: number;
   hasFixedHeader: boolean;
+  structureOnly: boolean;
 }
 
 export function generateGDGSpatial(
@@ -293,6 +300,10 @@ export function generateGDGSpatial(
   // Render the text tree
   const lines: string[] = [`[Viewport: ${VIEWPORT_WIDTH}x${VIEWPORT_HEIGHT}]`];
 
+  if (structureOnly) {
+    lines.push('[Structure-only: page too large for layout, coordinates unavailable, element IDs and text only]');
+  }
+
   if (hasFixedHeader) {
     lines.push('[Note: coordinates relative to document top. Subtract scroll offset for viewport-relative positions.]');
   }
@@ -300,7 +311,7 @@ export function generateGDGSpatial(
   lines.push('');
 
   for (const root of roots) {
-    renderTree(root, '', lines);
+    renderTree(root, '', lines, structureOnly);
   }
 
   const map = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
@@ -308,5 +319,5 @@ export function generateGDGSpatial(
   // Rough token estimate: ~1 token per 4 chars
   const tokenEstimate = Math.ceil(map.length / 4);
 
-  return { map, elements, roots, actionableCount: elements.size, tokenEstimate, hasFixedHeader };
+  return { map, elements, roots, actionableCount: elements.size, tokenEstimate, hasFixedHeader, structureOnly };
 }
