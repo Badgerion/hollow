@@ -31,6 +31,12 @@ interface LogEntry {
 
 const FONT = `'JetBrains Mono', 'Berkeley Mono', 'IBM Plex Mono', monospace`;
 
+/* Default page when the Mirror opens with no session, and for new tabs.
+   Brave Search is the agent's front door: it perceives cleanly through
+   hollow (unlike Google or DuckDuckGo, which bot-check datacenter IPs),
+   and /api/search wraps it for structured results. */
+const DEFAULT_URL = 'https://search.brave.com/';
+
 const TIER_STYLE: Record<string, { text: string; bg: string }> = {
   hollow:       { text: '#27c93f', bg: 'rgba(39,201,63,0.12)' },
   vdom:         { text: '#9b5de5', bg: 'rgba(155,93,229,0.12)' },
@@ -645,11 +651,11 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, sessionId, currentUrl]);
 
-  /* Auto-start: load Startpage immediately when no session is provided */
+  /* Auto-start: load Brave Search immediately when no session is provided */
   useEffect(() => {
     if (sessionId) return; // already in a session
     let cancelled = false;
-    callPerceive('https://www.startpage.com').then(r => {
+    callPerceive(DEFAULT_URL).then(r => {
       if (!cancelled) window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
     }).catch(() => { /* leave StartPanel visible on failure */ });
     return () => { cancelled = true; };
@@ -817,7 +823,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
 
   async function handleNewTab() {
     try {
-      const r = await callPerceive('https://www.startpage.com');
+      const r = await callPerceive(DEFAULT_URL);
       window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
     } catch { /* silent */ }
   }
