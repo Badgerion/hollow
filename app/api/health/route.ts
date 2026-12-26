@@ -13,7 +13,14 @@ export async function GET(): Promise<NextResponse> {
     UPSTASH_REDIS_REST_TOKEN: !!process.env.UPSTASH_REDIS_REST_TOKEN,
     REDIS_URL: !!process.env.REDIS_URL,
   };
-  if (!hasRedis()) return NextResponse.json({ mode, envPresent, redis: 'not configured' });
+  let redisUrlShape: unknown = null;
+  if (process.env.REDIS_URL) {
+    try {
+      const u = new URL(process.env.REDIS_URL);
+      redisUrlShape = { protocol: u.protocol, host: u.hostname, port: u.port, hasPassword: !!u.password, hasUsername: !!u.username };
+    } catch { redisUrlShape = 'unparseable'; }
+  }
+  if (!hasRedis()) return NextResponse.json({ mode, envPresent, redisUrlShape, redis: 'not configured' });
   const t = Date.now();
   try {
     const redis = getRedis();
@@ -21,8 +28,8 @@ export async function GET(): Promise<NextResponse> {
     const setMs = Date.now() - t;
     const t2 = Date.now();
     const value = await redis.get('hollow:health-probe');
-    return NextResponse.json({ mode, envPresent, redis: 'ok', setMs, getMs: Date.now() - t2, valueFound: value != null });
+    return NextResponse.json({ mode, envPresent, redisUrlShape, redis: 'ok', setMs, getMs: Date.now() - t2, valueFound: value != null });
   } catch (err) {
-    return NextResponse.json({ mode, envPresent, redis: 'error', ms: Date.now() - t, error: err instanceof Error ? err.message : String(err) });
+    return NextResponse.json({ mode, envPresent, redisUrlShape, redis: 'error', ms: Date.now() - t, error: err instanceof Error ? err.message : String(err) });
   }
 }
