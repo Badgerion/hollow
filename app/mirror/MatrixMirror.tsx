@@ -394,7 +394,7 @@ function StartPanel() {
       </div>
       {error && <div style={{ fontSize: 11, color: '#ef4444', maxWidth: 400, textAlign: 'center' }}>{error}</div>}
       <div style={{ fontSize: 10, color: 'rgba(0,0,0,0.22)', textAlign: 'center', lineHeight: 1.7 }}>
-        Public demo — 10 req/min per IP.{' '}
+        Public demo, rate limited per IP.{' '}
         <a href="https://github.com/Badgerion/hollow" target="_blank" rel="noopener noreferrer" style={{ color: 'rgba(0,0,0,0.35)' }}>
           Deploy your own
         </a>
