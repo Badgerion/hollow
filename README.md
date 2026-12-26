@@ -322,10 +322,16 @@ the history is in the benchmark file, unhidden.
 
 ## Contributing
 
-Most valuable right now:
-- Happy DOM polyfills — each one expands native coverage
-- Mobile API registry — client profiles for more platforms
-- WebSocket Skills — sync schemas for real-time apps
+Most valuable right now, easiest first rung to hardest:
+
+- **Challenge markers:** new bot-wall signatures for `lib/hollow/challenge.ts`. Small, self-contained, and every new wall someone hits is one to add.
+- **Search engine adapters:** Brave works via `/api/search`. Other engines that serve plain results to datacenter IPs need a parser for their results HTML into hollow's structured results. Nobody builds an engine; adapters parse existing ones.
+- **Mobile API registry entries:** sites whose web pages are JS shells but whose mobile JSON APIs return structured data, like the Reddit bypass in `lib/hollow/router.ts`. Each entry expands walled-garden coverage.
+- **Site fixtures:** perceive regression tests against real page shapes. They protect the benchmark numbers above.
+- **Mirror themes:** pure CSS gradients in the theme switcher. Fun, screenshot-able, zero risk.
+- **Happy DOM polyfills:** the deepest work. Each one expands native coverage, for those who want the internals.
+
+Not sure where to start? Open an issue with the site or wall you hit, and it becomes a fixture, a marker, or an adapter.
 
 ---
 
