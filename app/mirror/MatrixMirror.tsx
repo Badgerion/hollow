@@ -49,6 +49,138 @@ const TIER_STYLE: Record<string, { text: string; bg: string }> = {
   partial:      { text: '#ff5f56', bg: 'rgba(255,95,86,0.12)' },
 };
 
+/* ─── Ghost DOM skin themes ────────────────────────────────────────────────────
+   Playful desktop backgrounds for the Mirror: each theme paints both the
+   desktop wallpaper behind the window and the injected skin background
+   inside the Ghost DOM, with a translucent panel behind page content so
+   text stays readable. Pure CSS gradients, no image assets: the Bliss
+   homage recreates the rolling-hill composition (sky, soft clouds, green
+   hill) from gradients alone. Dark is the original skin and the default. */
+
+type SkinThemeId = 'dark' | 'bliss' | 'matrix' | 'synthwave' | 'aurora';
+
+interface SkinTheme {
+  id: SkinThemeId;
+  label: string;
+  swatch: string;
+  background: string;
+  panel: string;
+  panelRadius: string;
+  panelShadow: string;
+  panelMargin: string;
+  panelMaxWidth: string;
+  backdrop: string;
+  font: string;
+  text: string;
+  heading: string;
+  link: string;
+  visited: string;
+  muted: string;
+  inputBg: string;
+  border: string;
+  codeBg: string;
+  buttonBg: string;
+  buttonText: string;
+  buttonBorder: string;
+}
+
+const SANS = 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif';
+
+const SKIN_THEMES: SkinTheme[] = [
+  {
+    id: 'dark', label: 'Dark', swatch: '#0d0d1a',
+    background: '#0d0d1a',
+    panel: '#0d0d1a', panelRadius: '0', panelShadow: 'none',
+    panelMargin: '0 auto', panelMaxWidth: '1080px', backdrop: 'none',
+    font: SANS,
+    text: '#e8e8f2', heading: '#ffffff', link: '#5eead4', visited: '#c4b5fd',
+    muted: '#a5a5c0', inputBg: '#17172b', border: '#34345a', codeBg: '#17172b',
+    buttonBg: '#134e4a', buttonText: '#ccfbf1', buttonBorder: '#0d9488',
+  },
+  {
+    id: 'bliss', label: 'Bliss', swatch: 'linear-gradient(180deg,#55a3ea 55%,#67b53d 56%)',
+    background: [
+      'radial-gradient(ellipse 240px 62px at 16% 16%, rgba(255,255,255,0.95) 0%, rgba(255,255,255,0.55) 45%, rgba(255,255,255,0) 72%)',
+      'radial-gradient(ellipse 320px 74px at 74% 11%, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0.5) 45%, rgba(255,255,255,0) 72%)',
+      'radial-gradient(ellipse 170px 46px at 46% 27%, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0) 70%)',
+      'radial-gradient(ellipse 150px 40px at 90% 30%, rgba(255,255,255,0.8) 0%, rgba(255,255,255,0) 70%)',
+      'radial-gradient(ellipse 70% 45% at 92% 108%, rgba(24,84,16,0.45) 0%, rgba(24,84,16,0) 70%)',
+      'radial-gradient(ellipse 135% 62% at 38% 116%, #8fd45a 0%, #67b53d 55%, #4c982c 82%, #3f8626 97%, rgba(63,134,38,0) 100%)',
+      'linear-gradient(180deg, #2b78d6 0%, #55a3ea 34%, #9fd0f4 56%, #d9eefb 74%, #eef8fd 100%)',
+    ].join(','),
+    panel: 'rgba(8,32,18,0.78)', panelRadius: '16px',
+    panelShadow: '0 18px 50px rgba(10,50,20,0.45)',
+    panelMargin: '26px auto 40px', panelMaxWidth: '980px',
+    backdrop: 'blur(8px) saturate(1.2)',
+    font: 'Tahoma,Verdana,"Segoe UI",sans-serif',
+    text: '#eef7e8', heading: '#ffffff', link: '#8be9c3', visited: '#d8b4fe',
+    muted: '#b9d6ae', inputBg: 'rgba(6,26,14,0.85)', border: 'rgba(167,243,201,0.35)',
+    codeBg: 'rgba(6,26,14,0.8)',
+    buttonBg: '#2f7d1e', buttonText: '#f0fdf4', buttonBorder: '#57a83a',
+  },
+  {
+    id: 'matrix', label: 'Matrix', swatch: 'linear-gradient(180deg,#021207,#003d14)',
+    background: [
+      'repeating-linear-gradient(90deg, rgba(0,255,65,0.08) 0, rgba(0,255,65,0.08) 1px, rgba(0,0,0,0) 1px, rgba(0,0,0,0) 26px)',
+      'repeating-linear-gradient(0deg, rgba(0,255,65,0.05) 0, rgba(0,255,65,0.05) 1px, rgba(0,0,0,0) 1px, rgba(0,0,0,0) 18px)',
+      'radial-gradient(ellipse 80% 55% at 50% 0%, rgba(0,90,32,0.5) 0%, rgba(0,0,0,0) 65%)',
+      'linear-gradient(180deg, #021207 0%, #000000 70%)',
+    ].join(','),
+    panel: 'rgba(0,10,3,0.84)', panelRadius: '10px',
+    panelShadow: '0 18px 50px rgba(0,0,0,0.8)',
+    panelMargin: '26px auto 40px', panelMaxWidth: '980px',
+    backdrop: 'blur(6px)',
+    font: 'ui-monospace,"Cascadia Mono",Consolas,monospace',
+    text: '#c9ffd8', heading: '#eafff0', link: '#00ff41', visited: '#22c55e',
+    muted: '#6fae7f', inputBg: 'rgba(0,24,8,0.9)', border: 'rgba(0,255,65,0.35)',
+    codeBg: 'rgba(0,30,10,0.85)',
+    buttonBg: '#003d14', buttonText: '#00ff41', buttonBorder: '#00ff41',
+  },
+  {
+    id: 'synthwave', label: 'Synthwave', swatch: 'linear-gradient(180deg,#3b0f63,#ff2975 70%,#ff8c42)',
+    background: [
+      'repeating-linear-gradient(90deg, rgba(255,41,117,0.35) 0, rgba(255,41,117,0.35) 1px, rgba(0,0,0,0) 1px, rgba(0,0,0,0) 52px) bottom / 100% 24% no-repeat',
+      'repeating-linear-gradient(0deg, rgba(255,41,117,0.3) 0, rgba(255,41,117,0.3) 1px, rgba(0,0,0,0) 1px, rgba(0,0,0,0) 34px) bottom / 100% 24% no-repeat',
+      'radial-gradient(circle 150px at 50% 66%, rgba(255,214,90,0.95) 0%, rgba(255,140,66,0.85) 55%, rgba(255,41,117,0) 72%)',
+      'linear-gradient(180deg, #160433 0%, #3b0f63 32%, #8b1e7a 54%, #ff2975 70%, #ff8c42 79%, #1c0538 79.5%, #0d0221 100%)',
+    ].join(','),
+    panel: 'rgba(24,4,48,0.8)', panelRadius: '16px',
+    panelShadow: '0 18px 50px rgba(20,0,40,0.7)',
+    panelMargin: '26px auto 40px', panelMaxWidth: '980px',
+    backdrop: 'blur(8px) saturate(1.2)',
+    font: SANS,
+    text: '#ffe9f6', heading: '#ffffff', link: '#01cdfe', visited: '#ff71ce',
+    muted: '#c9a7d8', inputBg: 'rgba(30,6,58,0.9)', border: 'rgba(255,113,206,0.4)',
+    codeBg: 'rgba(30,6,58,0.85)',
+    buttonBg: '#8b1e7a', buttonText: '#ffe9f6', buttonBorder: '#ff2975',
+  },
+  {
+    id: 'aurora', label: 'Aurora', swatch: 'linear-gradient(135deg,#2dd4bf,#8b5cf6 55%,#ec4899)',
+    background: [
+      'radial-gradient(ellipse 62% 52% at 14% 8%, rgba(45,212,191,0.55) 0%, rgba(45,212,191,0) 70%)',
+      'radial-gradient(ellipse 58% 50% at 86% 14%, rgba(139,92,246,0.6) 0%, rgba(139,92,246,0) 70%)',
+      'radial-gradient(ellipse 55% 48% at 72% 88%, rgba(236,72,153,0.45) 0%, rgba(236,72,153,0) 70%)',
+      'radial-gradient(ellipse 50% 45% at 18% 92%, rgba(59,130,246,0.5) 0%, rgba(59,130,246,0) 70%)',
+      'linear-gradient(160deg, #0b1026 0%, #1b1040 55%, #0d1b3e 100%)',
+    ].join(','),
+    panel: 'rgba(13,16,38,0.74)', panelRadius: '16px',
+    panelShadow: '0 18px 50px rgba(5,8,30,0.65)',
+    panelMargin: '26px auto 40px', panelMaxWidth: '980px',
+    backdrop: 'blur(10px) saturate(1.3)',
+    font: SANS,
+    text: '#e8eaf6', heading: '#ffffff', link: '#5eead4', visited: '#c4b5fd',
+    muted: '#a5a5c0', inputBg: 'rgba(20,24,52,0.9)', border: 'rgba(148,163,255,0.35)',
+    codeBg: 'rgba(20,24,52,0.85)',
+    buttonBg: '#3730a3', buttonText: '#e0e7ff', buttonBorder: '#6366f1',
+  },
+];
+
+const THEME_STORAGE_KEY = 'hollow:mirror-theme';
+
+function themeById(id: SkinThemeId): SkinTheme {
+  return SKIN_THEMES.find(t => t.id === id) ?? SKIN_THEMES[0];
+}
+
 const TAG_STYLE: Record<LogTag, { text: string; bg: string }> = {
   SYS:  { text: 'rgba(255,255,255,0.4)',  bg: 'transparent' },
   GDG:  { text: '#818cf8',               bg: 'rgba(129,140,248,0.08)' },
@@ -80,41 +212,45 @@ function looksLikeUrl(s: string) {
   return t.startsWith('http://') || t.startsWith('https://');
 }
 
-function injectHollowScript(html: string, sessionUrl?: string): string {
+function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme = SKIN_THEMES[0]): string {
   const baseTag = sessionUrl && sessionUrl !== '—' ? `<base href="${sessionUrl}">` : '';
   /* Ghost DOM base skin. Two layers, both zero-specificity via :where()
      so any rule the page itself ships wins over ours:
      1. A floor that always applies (media cannot overflow the pane).
-     2. A dark readable skin scoped to html.hollow-skin, which the script
+     2. A readable skin scoped to html.hollow-skin, which the script
         below only enables when the page rendered unstyled (default serif
         font and transparent body background, e.g. Brave Search results,
         whose CSS never applies in the Ghost DOM). Pages with working CSS
         (BBC, HN) never get the class and render exactly as before.
+     The skin is themed (see SKIN_THEMES): the theme background paints
+     the html element, content sits on a translucent panel so text stays
+     readable over any backdrop. Dark reproduces the original skin.
      No !important anywhere: on a truly unstyled page there is nothing to
      fight, and if page CSS arrives late it should override the skin. */
+  const t = theme;
   const style = `<style data-hollow-skin>
 :where(img,video,iframe,embed,object){max-width:100%}
-:where(html.hollow-skin){color-scheme:dark;background:#0d0d1a}
-:where(html.hollow-skin) :where(body){background:#0d0d1a;color:#e8e8f2;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.6;margin:0 auto;padding:28px 36px 64px;max-width:1080px}
-:where(html.hollow-skin) :where(a){color:#5eead4;text-decoration:none}
+:where(html.hollow-skin){color-scheme:dark;background:${t.background};background-attachment:fixed;min-height:100%}
+:where(html.hollow-skin) :where(body){background:${t.panel};color:${t.text};font-family:${t.font};font-size:16px;line-height:1.6;margin:${t.panelMargin};padding:28px 36px 64px;max-width:${t.panelMaxWidth};border-radius:${t.panelRadius};box-shadow:${t.panelShadow};backdrop-filter:${t.backdrop};-webkit-backdrop-filter:${t.backdrop}}
+:where(html.hollow-skin) :where(a){color:${t.link};text-decoration:none}
 :where(html.hollow-skin) :where(a:hover){text-decoration:underline}
-:where(html.hollow-skin) :where(a:visited){color:#c4b5fd}
-:where(html.hollow-skin) :where(h1,h2,h3,h4){color:#ffffff;line-height:1.25;margin:1em 0 .45em}
+:where(html.hollow-skin) :where(a:visited){color:${t.visited}}
+:where(html.hollow-skin) :where(h1,h2,h3,h4){color:${t.heading};line-height:1.25;margin:1em 0 .45em}
 :where(html.hollow-skin) :where(h1){font-size:30px}
 :where(html.hollow-skin) :where(h2){font-size:24px}
 :where(html.hollow-skin) :where(h3){font-size:19px}
 :where(html.hollow-skin) :where(p,li){margin:.5em 0}
 :where(html.hollow-skin) :where(ul,ol){padding-left:1.4em}
-:where(html.hollow-skin) :where(small){color:#a5a5c0}
-:where(html.hollow-skin) :where(input,textarea,select){background:#17172b;color:#f2f2fa;border:1px solid #34345a;border-radius:8px;padding:9px 12px;font:inherit}
+:where(html.hollow-skin) :where(small){color:${t.muted}}
+:where(html.hollow-skin) :where(input,textarea,select){background:${t.inputBg};color:${t.text};border:1px solid ${t.border};border-radius:8px;padding:9px 12px;font:inherit}
 :where(html.hollow-skin) :where(input[type="search"],input[type="text"]){width:min(560px,90%)}
-:where(html.hollow-skin) :where(button,input[type="submit"],input[type="button"]){background:#134e4a;color:#ccfbf1;border:1px solid #0d9488;border-radius:8px;padding:7px 14px;cursor:pointer;font:inherit}
+:where(html.hollow-skin) :where(button,input[type="submit"],input[type="button"]){background:${t.buttonBg};color:${t.buttonText};border:1px solid ${t.buttonBorder};border-radius:8px;padding:7px 14px;cursor:pointer;font:inherit}
 :where(html.hollow-skin) :where(img){height:auto;border-radius:6px}
 :where(html.hollow-skin) :where(svg){max-width:28px;max-height:28px}
 :where(html.hollow-skin) :where(table){border-collapse:collapse}
-:where(html.hollow-skin) :where(td,th){border:1px solid #2c2c4a;padding:6px 10px}
-:where(html.hollow-skin) :where(hr){border:0;border-top:1px solid #2c2c4a}
-:where(html.hollow-skin) :where(code,pre){background:#17172b;border-radius:6px}
+:where(html.hollow-skin) :where(td,th){border:1px solid ${t.border};padding:6px 10px}
+:where(html.hollow-skin) :where(hr){border:0;border-top:1px solid ${t.border}}
+:where(html.hollow-skin) :where(code,pre){background:${t.codeBg};border-radius:6px}
 :where(html.hollow-skin) :where(pre){padding:12px;overflow:auto}
 </style>`;
   const script = `<script>
@@ -262,7 +398,19 @@ function HollowMark({ size = 16, opacity = 1, stroke = 1.5 }: { size?: number; o
 
 /* ─── Wallpaper ──────────────────────────────────────────────────────────────── */
 
-function Wallpaper() {
+function Wallpaper({ theme }: { theme: SkinTheme }) {
+  if (theme.id !== 'dark') {
+    /* Themed desktop: the same CSS-gradient background as the skin, so
+       the whole Mirror desktop matches the Ghost DOM backdrop. */
+    return (
+      <div style={{ position: 'fixed', inset: 0, zIndex: 0, background: theme.background, overflow: 'hidden' }}>
+        <div style={{
+          position: 'absolute', inset: 0, pointerEvents: 'none',
+          backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Crect x='0' y='0' width='1' height='1' fill='%23fff' fill-opacity='0.018'/%3E%3Crect x='2' y='2' width='1' height='1' fill='%23fff' fill-opacity='0.018'/%3E%3Crect x='0' y='2' width='1' height='1' fill='%23fff' fill-opacity='0.008'/%3E%3Crect x='2' y='0' width='1' height='1' fill='%23fff' fill-opacity='0.008'/%3E%3C/svg%3E")`,
+        }} />
+      </div>
+    );
+  }
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 0, background: '#0d0d1a', overflow: 'hidden' }}>
       {/* Dither noise */}
@@ -662,6 +810,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   /* UI state */
   const [showLog, setShowLog] = useState(false);
   const [showQR, setShowQR] = useState(false);
+  const [themeId, setThemeId] = useState<SkinThemeId>('dark');
   const [navInput, setNavInput] = useState('');
   const [navLoading, setNavLoading] = useState(false);
   const [hovTl, setHovTl] = useState(false);
@@ -720,6 +869,20 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     } catch { /* ignore */ }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
+
+  /* Skin theme: restore the saved pick after mount (localStorage is
+     client-only, and starting from dark avoids a hydration mismatch) */
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved && SKIN_THEMES.some(t => t.id === saved)) setThemeId(saved as SkinThemeId);
+    } catch { /* storage unavailable, dark it is */ }
+  }, []);
+
+  function pickTheme(id: SkinThemeId) {
+    setThemeId(id);
+    try { localStorage.setItem(THEME_STORAGE_KEY, id); } catch { /* ignore */ }
+  }
 
   /* Auto-scroll log */
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log]);
@@ -928,7 +1091,8 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   const shortTabUrl = tabUrl && tabUrl !== '—'
     ? tabUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 28)
     : sessionId ? `${sessionId.slice(5, 13)}…` : 'Hollow';
-  const iframeContent = domHtml ? injectHollowScript(domHtml, currentUrl !== '—' ? currentUrl : undefined) : null;
+  const theme = themeById(themeId);
+  const iframeContent = domHtml ? injectHollowScript(domHtml, currentUrl !== '—' ? currentUrl : undefined, theme) : null;
   const displayPlaceholder = currentUrl !== '—' ? currentUrl : 'https://';
 
   /* Pill style */
@@ -968,7 +1132,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
         .connect-btn:hover { background: #00b894 !important; transform: scale(1.02); }
       `}</style>
 
-      <Wallpaper />
+      <Wallpaper theme={theme} />
       <MenuBar />
 
       {/* Desktop layer */}
@@ -1128,8 +1292,27 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
 
             {/* Ghost DOM panel */}
             <div style={{ width: showLog ? '65%' : '100%', display: 'flex', flexDirection: 'column', transition: 'width 0.25s ease', minWidth: 0 }}>
-              <div style={{ height: 28, flexShrink: 0, background: '#111113', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 12px' }}>
+              <div style={{ height: 28, flexShrink: 0, background: '#111113', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 12px', gap: 12 }}>
                 <span style={{ fontFamily: FONT, fontSize: 10, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.3)', flex: 1 }}>GHOST DOM</span>
+                {/* Skin theme picker: swatch dots, persisted in localStorage */}
+                <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontFamily: FONT, fontSize: 9, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.3)' }}>THEME</span>
+                  {SKIN_THEMES.map(t => (
+                    <button
+                      key={t.id}
+                      title={`${t.label} theme`}
+                      aria-label={`${t.label} theme`}
+                      aria-pressed={themeId === t.id}
+                      onClick={() => pickTheme(t.id)}
+                      style={{
+                        width: 14, height: 14, borderRadius: '50%', padding: 0,
+                        background: t.swatch, cursor: 'pointer',
+                        border: themeId === t.id ? '2px solid #ffffff' : '1px solid rgba(255,255,255,0.3)',
+                        boxShadow: themeId === t.id ? '0 0 0 1px rgba(0,0,0,0.6)' : 'none',
+                      }}
+                    />
+                  ))}
+                </span>
                 <span style={{ fontFamily: FONT, fontSize: 10, color: isLive ? '#27c93f' : 'rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <span style={{ width: 5, height: 5, borderRadius: '50%', background: isLive ? '#27c93f' : 'rgba(255,255,255,0.15)', display: 'inline-block' }} />
                   {isLive ? 'LIVE' : 'IDLE'}
