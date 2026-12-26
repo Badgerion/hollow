@@ -256,8 +256,8 @@ Rules:
 - ACTION must be a single valid JSON object on its own line.
 - Use { "type": "done" } only when you have a complete answer.
 - Your first action will always be a navigate or new_tab — you decide the best URL.
-- When you need to search for something or don't know the URL, navigate to https://www.startpage.com/
-  and use the search box. Startpage works reliably with Hollow and returns quality search results.
+- When you need to search for something or don't know the URL, use Hollow search:
+  GET /api/search?q=<query> (Brave-backed; Google and Startpage serve bot walls to serverless fetches).
 - Use new_tab when researching multiple sources simultaneously — open all sources, then switch between them.`;
 }
 
@@ -609,13 +609,13 @@ const BENCHMARK_TASKS: BenchmarkTask[] = [
   {
     num: 7,
     description: 'HOLLOW tier, search',
-    task: "Search for 'serverless browser' on Startpage and list the first 3 results.",
+    task: "Search for 'serverless browser' via /api/search and list the first 3 results.",
     expectedTier: 'text',
   },
   {
     num: 8,
     description: 'Multi-step, multi-tier (TEXT → TEXT)',
-    task: 'Find the most recent post about AI on Hacker News, then search for the company or project mentioned in the title on Startpage and tell me what it does.',
+    task: 'Find the most recent post about AI on Hacker News, then search for the company or project mentioned in the title via /api/search and tell me what it does.',
     expectedTier: 'text → text',
   },
   {

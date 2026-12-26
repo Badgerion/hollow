@@ -48,17 +48,59 @@ function cleanTitle(raw: string): string {
  * Brave also emits /go/v1/... redirect links for the same results;
  * the direct href duplicates are the ones we keep.
  */
-function parseSnippets(html: string): Map<string, string> {
-  const snippets = new Map<string, string>();
+interface SnippetEntry { title: string; snippet: string; href?: string }
+
+function normalizeTitle(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function parseSnippets(html: string): SnippetEntry[] {
+  const snippets: SnippetEntry[] = [];
   if (!html) return snippets;
-  const blockRe = /title="([^"]+)"[^>]*>[^<]*<\/div><\/a>[\s\S]{0,400}?class="content[^"]*"[^>]*>([\s\S]{0,600}?)<\/div>/g;
+  // Brave result block: <a href="/go/v1/..."> ... <div class="title
+  // search-snippet-title" title="FULL TITLE">...</div></a>
+  // <div class="generic-snippet"><div class="content ...">snippet</div>
+  // The redirect href is unique per result and also appears in the map,
+  // which makes it the exact join key between snippet and result.
+  const blockRe = /<a href="(\/go\/v1\/[^"]+)"[^>]*>(?:(?!<\/a>)[\s\S]){0,4000}?search-snippet-title[^>]*title="([^"]+)"[^>]*>[^<]*<\/div><\/a>[\s\S]{0,400}?class="content[^"]*"[^>]*>([\s\S]{0,600}?)<\/div>/g;
   let m: RegExpExecArray | null;
   while ((m = blockRe.exec(html)) !== null) {
-    const title = decodeEntities(m[1]).trim();
-    const snippet = decodeEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
-    if (title && snippet) snippets.set(title.toLowerCase(), snippet.slice(0, 300));
+    const title = decodeEntities(m[2]).trim();
+    const snippet = decodeEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (title && snippet) snippets.push({ title, snippet: snippet.slice(0, 300), href: decodeEntities(m[1]) });
   }
   return snippets;
+}
+
+/**
+ * Map titles are truncated and sometimes carry breadcrumb residue, while
+ * snippet keys are Brave's full titles, so exact lookup never matched.
+ * Match on normalized prefixes instead: either title containing the
+ * other's leading chunk counts as the same result.
+ */
+function findSnippet(snippets: SnippetEntry[], resultTitle: string, url?: string): string | undefined {
+  if (url) {
+    const exact = snippets.find(e => e.href && url.endsWith(e.href));
+    if (exact) return exact.snippet;
+  }
+  const rt = normalizeTitle(resultTitle);
+  if (rt.length < 8) return undefined;
+  let best: { snippet: string; score: number } | undefined;
+  for (const { title, snippet } of snippets) {
+    const st = normalizeTitle(title);
+    if (st.length < 8) continue;
+    // Score by the longest leading chunk of the full title that survives
+    // in the truncated map label. 18+ normalized chars is distinctive
+    // enough to avoid matching a different result on generic words.
+    // This is only a fallback for direct-URL duplicates; redirect
+    // results join exactly on href above.
+    let score = 0;
+    for (let len = Math.min(st.length, 60); len >= 24; len -= 2) {
+      if (rt.includes(st.slice(0, len))) { score = len; break; }
+    }
+    if (score && (!best || score > best.score)) best = { snippet, score };
+  }
+  return best?.snippet;
 }
 
 function parseResults(gdgMap: string, domDelta = ''): SearchResult[] {
@@ -89,13 +131,14 @@ function parseResults(gdgMap: string, domDelta = ''): SearchResult[] {
     seen.add(key);
     const title = cleanTitle(rawTitle);
     if (!title || title.length < 4) continue;
-    const snippet = snippets.get(title.toLowerCase());
+    const snippet = findSnippet(snippets, rawTitle, url) ?? findSnippet(snippets, title, url);
     const titleKey = title.toLowerCase().slice(0, 60);
     const existingIdx = seenTitles.get(titleKey);
     if (existingIdx !== undefined) {
       // Prefer the direct URL over Brave's redirect for the same result.
       if (!isBraveRedirect && results[existingIdx].url.includes('search.brave.com/go/')) {
-        results[existingIdx] = { title, url, ...(snippet ? { snippet } : {}), elementId };
+        const kept = results[existingIdx].snippet ?? snippet;
+        results[existingIdx] = { title, url, ...(kept ? { snippet: kept } : {}), elementId };
       }
       continue;
     }

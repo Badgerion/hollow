@@ -40,7 +40,7 @@ interface MobileAPIConfig {
 //   3. Atom/RSS feed                    (last resort — titles + links only, no scores)
 // If all three fail (Reddit blocks server IPs entirely), execute() returns a
 // sentinel { blocked: true, subreddit } so format() can emit a redirect stub
-// telling the agent to search via Startpage instead.
+// telling the agent to search via Brave (/api/search) instead.
 
 const REDDIT_BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 const REDDIT_MOBILE_UA  = 'Reddit/Version/2025.01 android/14';
@@ -175,16 +175,16 @@ function redditFormat(data: unknown, _url: string): string {
     return map.trimEnd();
   }
 
-  // Blocked sentinel — tell the agent to pivot to Startpage search
+  // Blocked sentinel: tell the agent to pivot to Brave search via /api/search
   if (d && d.type === 'blocked') {
     const b = data as RedditBlockedResult;
     return [
       `[MOBILE API: reddit.com]`,
       `[Subreddit: r/${b.subreddit}]`,
       `[Status: Reddit API and HTML blocked from server IPs]`,
-      `[Action: Search for Reddit content via Startpage instead]`,
+      `[Action: Search for Reddit content via Brave instead]`,
       `[Search query: site:reddit.com r/${b.subreddit} hot posts]`,
-      `[Navigate to https://www.startpage.com/ and search for the above query]`,
+      `[Use GET /api/search?q=${encodeURIComponent(`site:reddit.com r/${b.subreddit} hot posts`)} on this Hollow instance]`,
     ].join('\n');
   }
 
