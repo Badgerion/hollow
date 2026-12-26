@@ -48,15 +48,32 @@ function cleanTitle(raw: string): string {
  * Brave also emits /go/v1/... redirect links for the same results;
  * the direct href duplicates are the ones we keep.
  */
-function parseResults(gdgMap: string): SearchResult[] {
+function parseSnippets(html: string): Map<string, string> {
+  const snippets = new Map<string, string>();
+  if (!html) return snippets;
+  const blockRe = /title="([^"]+)"[^>]*>[^<]*<\/div><\/a>[\s\S]{0,400}?class="content[^"]*"[^>]*>([\s\S]{0,600}?)<\/div>/g;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(html)) !== null) {
+    const title = decodeEntities(m[1]).trim();
+    const snippet = decodeEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (title && snippet) snippets.set(title.toLowerCase(), snippet.slice(0, 300));
+  }
+  return snippets;
+}
+
+function parseResults(gdgMap: string, domDelta = ''): SearchResult[] {
+  const snippets = parseSnippets(domDelta);
   const results: SearchResult[] = [];
   const seen = new Set<string>();
+  const seenTitles = new Map<string, number>();
   const lineRe = /\[(\d+)\]\s+a\s+"([^"]*)"\s+href:(\S+)/g;
   let m: RegExpExecArray | null;
   while ((m = lineRe.exec(gdgMap)) !== null) {
     const elementId = parseInt(m[1], 10);
     const rawTitle = m[2];
     let url = decodeEntities(m[3]);
+    const isBraveRedirect = url.startsWith('/go/v1/');
+    if (isBraveRedirect) url = 'https://search.brave.com' + url;
     if (!/^https?:\/\//i.test(url)) continue;
     let host: string;
     try {
@@ -65,13 +82,25 @@ function parseResults(gdgMap: string): SearchResult[] {
       continue;
     }
     // Skip Brave's own chrome and other search engines' internal pages.
-    if (/(^|\.)brave\.com$/i.test(host)) continue;
+    if (!isBraveRedirect && /(^|\.)brave\.(com|app)$/i.test(host)) continue;
+    if (/hackerone\.com$/i.test(host)) continue;
     const key = url.replace(/\/$/, '');
     if (seen.has(key)) continue;
     seen.add(key);
     const title = cleanTitle(rawTitle);
     if (!title || title.length < 4) continue;
-    results.push({ title, url, elementId });
+    const snippet = snippets.get(title.toLowerCase());
+    const titleKey = title.toLowerCase().slice(0, 60);
+    const existingIdx = seenTitles.get(titleKey);
+    if (existingIdx !== undefined) {
+      // Prefer the direct URL over Brave's redirect for the same result.
+      if (!isBraveRedirect && results[existingIdx].url.includes('search.brave.com/go/')) {
+        results[existingIdx] = { title, url, ...(snippet ? { snippet } : {}), elementId };
+      }
+      continue;
+    }
+    seenTitles.set(titleKey, results.length);
+    results.push({ title, url, ...(snippet ? { snippet } : {}), elementId });
     if (results.length >= 20) break;
   }
   return results;
@@ -92,8 +121,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const searchUrl = `https://search.brave.com/search?q=${encodeURIComponent(q)}&source=web`;
 
   try {
-    const result = await perceive({ url: searchUrl, includeDomDelta: false });
-    const results = parseResults(result.gdgMap);
+    const result = await perceive({ url: searchUrl, includeDomDelta: true });
+    const results = parseResults(result.gdgMap, result.domDelta);
 
     return NextResponse.json(
       {
