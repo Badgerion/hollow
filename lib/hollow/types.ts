@@ -128,7 +128,7 @@ export interface PipelineTimings {
   gdg:      number;
   /** Session persistence: compression + KV write (ms) */
   session?: number;
-  sessionDetail?: { compressMs: number; kvMs: number; indexMs: number };
+  sessionDetail?: { compressMs: number; kvMs: number; indexMs: number; deferred?: boolean };
   /** Event loop lag sampled at pipeline start (ms) */
   eventLoopLagMs?: number;
   heapUsedMb?: number;

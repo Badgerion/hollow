@@ -12,6 +12,7 @@ import { promisify } from 'util';
 import { brotliCompress, brotliDecompress, constants as zlibConstants } from 'zlib';
 import type { SessionState } from './types';
 import { getRedis, hasRedis } from './redis';
+import { waitUntil } from '@vercel/functions';
 
 const brotliCompressAsync  = promisify(brotliCompress);
 const brotliDecompressAsync = promisify(brotliDecompress);
@@ -60,7 +61,10 @@ const memStore = g.__hollowMemStore;
 async function kvGet(key: string): Promise<string | null> {
   if (!hasRedis()) return memStore.get(key) ?? null;
   try {
-    return await getRedis().get<string>(key);
+    const fromRedis = await getRedis().get<string>(key);
+    // A just-saved session may still be in flight to Redis (deferred write);
+    // the synchronous in-memory copy covers act calls that land immediately.
+    return fromRedis ?? memStore.get(key) ?? null;
   } catch {
     return memStore.get(key) ?? null;
   }
@@ -134,7 +138,7 @@ async function updateSessionsIndex(state: SessionState): Promise<void> {
   }
 }
 
-export interface SaveSessionTimings { compressMs: number; kvMs: number; indexMs: number }
+export interface SaveSessionTimings { compressMs: number; kvMs: number; indexMs: number; deferred?: boolean }
 
 export async function saveSession(state: SessionState): Promise<SaveSessionTimings> {
   const t0 = Date.now();
@@ -146,13 +150,31 @@ export async function saveSession(state: SessionState): Promise<SaveSessionTimin
   // update is independent of the session write, so run both concurrently
   // instead of paying two sequential Redis round trips.
   // updateSessionsIndex has its own try/catch so it never throws.
+  // Synchronous in-memory copy first, so an act call landing on this
+  // instance immediately after perceive finds the session even while the
+  // Redis write is still in flight.
+  memStore.set(`hollow:session:${state.sessionId}`, stored);
+  setTimeout(() => memStore.delete(`hollow:session:${state.sessionId}`), SESSION_TTL * 1000);
+
   let kvMs = 0;
   let indexMs = 0;
-  await Promise.all([
+  const persist = Promise.all([
     (async () => { const t = Date.now(); await kvSet(`hollow:session:${state.sessionId}`, stored, SESSION_TTL); kvMs = Date.now() - t; })(),
     (async () => { const t = Date.now(); await updateSessionsIndex(state); indexMs = Date.now() - t; })(),
-  ]);
-  console.log(`[hollow/session] save compress=${compressMs}ms kv=${kvMs}ms index=${indexMs}ms bytes=${stored.length}`);
+  ]).then(() => {
+    console.log(`[hollow/session] save compress=${compressMs}ms kv=${kvMs}ms index=${indexMs}ms bytes=${stored.length}`);
+  });
+
+  // Redis latency on the deployed instance grows per request (measured
+  // 160ms to 3.9s over 12 sequential perceives, event loop idle, heap
+  // stable), so persistence must not sit on the response path. On Vercel,
+  // waitUntil keeps the function alive until the write settles; locally
+  // there is no freeze, so await it directly.
+  if (process.env.VERCEL && hasRedis()) {
+    waitUntil(persist);
+    return { compressMs, kvMs: 0, indexMs: 0, deferred: true };
+  }
+  await persist;
   return { compressMs, kvMs, indexMs };
 }
 
