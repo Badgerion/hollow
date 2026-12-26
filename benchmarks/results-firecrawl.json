@@ -1,0 +1,731 @@
+{
+  "meta": {
+    "date": "2026-12-26T03:28:31.140Z",
+    "mode": "keyless tier",
+    "endpoint": "https://api.firecrawl.dev/v2/scrape",
+    "runs": 3,
+    "tokenizer": "gpt-tokenizer cl100k_base"
+  },
+  "perceive": [
+    {
+      "type": "text",
+      "name": "Hacker News",
+      "url": "https://news.ycombinator.com/",
+      "firecrawl": [
+        {
+          "ms": 765,
+          "ok": true,
+          "status": 200,
+          "chars": 13330,
+          "tokens": 4424,
+          "actionable": 168,
+          "error": null
+        },
+        {
+          "ms": 703,
+          "ok": true,
+          "status": 200,
+          "chars": 13330,
+          "tokens": 4424,
+          "actionable": 168,
+          "error": null
+        },
+        {
+          "ms": 258,
+          "ok": true,
+          "status": 200,
+          "chars": 13330,
+          "tokens": 4424,
+          "actionable": 168,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 703,
+        "tokens": 4424,
+        "actionable": 168,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "text",
+      "name": "Wikipedia article",
+      "url": "https://en.wikipedia.org/wiki/Artificial_intelligence",
+      "firecrawl": [
+        {
+          "ms": 1556,
+          "ok": true,
+          "status": 200,
+          "chars": 512391,
+          "tokens": 138603,
+          "actionable": 3256,
+          "error": null
+        },
+        {
+          "ms": 1784,
+          "ok": true,
+          "status": 200,
+          "chars": 512391,
+          "tokens": 138603,
+          "actionable": 3256,
+          "error": null
+        },
+        {
+          "ms": 1377,
+          "ok": true,
+          "status": 200,
+          "chars": 512391,
+          "tokens": 138603,
+          "actionable": 3256,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 1556,
+        "tokens": 138603,
+        "actionable": 3256,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "table",
+      "name": "Wikipedia population table",
+      "url": "https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population",
+      "firecrawl": [
+        {
+          "ms": 945,
+          "ok": true,
+          "status": 200,
+          "chars": 271292,
+          "tokens": 81903,
+          "actionable": 1474,
+          "error": null
+        },
+        {
+          "ms": 766,
+          "ok": true,
+          "status": 200,
+          "chars": 271292,
+          "tokens": 81903,
+          "actionable": 1474,
+          "error": null
+        },
+        {
+          "ms": 924,
+          "ok": true,
+          "status": 200,
+          "chars": 271292,
+          "tokens": 81903,
+          "actionable": 1474,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 924,
+        "tokens": 81903,
+        "actionable": 1474,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "spa",
+      "name": "react.dev",
+      "url": "https://react.dev/",
+      "firecrawl": [
+        {
+          "ms": 290,
+          "ok": true,
+          "status": 200,
+          "chars": 11722,
+          "tokens": 3296,
+          "actionable": 51,
+          "error": null
+        },
+        {
+          "ms": 241,
+          "ok": true,
+          "status": 200,
+          "chars": 11722,
+          "tokens": 3296,
+          "actionable": 51,
+          "error": null
+        },
+        {
+          "ms": 248,
+          "ok": true,
+          "status": 200,
+          "chars": 11722,
+          "tokens": 3296,
+          "actionable": 51,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 248,
+        "tokens": 3296,
+        "actionable": 51,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "news",
+      "name": "BBC News",
+      "url": "https://www.bbc.com/news",
+      "firecrawl": [
+        {
+          "ms": 253,
+          "ok": true,
+          "status": 200,
+          "chars": 15506,
+          "tokens": 4512,
+          "actionable": 53,
+          "error": null
+        },
+        {
+          "ms": 247,
+          "ok": true,
+          "status": 200,
+          "chars": 15506,
+          "tokens": 4512,
+          "actionable": 53,
+          "error": null
+        },
+        {
+          "ms": 274,
+          "ok": true,
+          "status": 200,
+          "chars": 15506,
+          "tokens": 4512,
+          "actionable": 53,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 253,
+        "tokens": 4512,
+        "actionable": 53,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "form",
+      "name": "GitHub login",
+      "url": "https://github.com/login",
+      "firecrawl": [
+        {
+          "ms": 226,
+          "ok": true,
+          "status": 200,
+          "chars": 473,
+          "tokens": 110,
+          "actionable": 4,
+          "error": null
+        },
+        {
+          "ms": 181,
+          "ok": true,
+          "status": 200,
+          "chars": 473,
+          "tokens": 110,
+          "actionable": 4,
+          "error": null
+        },
+        {
+          "ms": 164,
+          "ok": true,
+          "status": 200,
+          "chars": 473,
+          "tokens": 110,
+          "actionable": 4,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 181,
+        "tokens": 110,
+        "actionable": 4,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "blog",
+      "name": "overreacted.io",
+      "url": "https://overreacted.io/",
+      "firecrawl": [
+        {
+          "ms": 352,
+          "ok": true,
+          "status": 200,
+          "chars": 8411,
+          "tokens": 2551,
+          "actionable": 59,
+          "error": null
+        },
+        {
+          "ms": 286,
+          "ok": true,
+          "status": 200,
+          "chars": 8411,
+          "tokens": 2551,
+          "actionable": 59,
+          "error": null
+        },
+        {
+          "ms": 262,
+          "ok": true,
+          "status": 200,
+          "chars": 8411,
+          "tokens": 2551,
+          "actionable": 59,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 286,
+        "tokens": 2551,
+        "actionable": 59,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "simple",
+      "name": "example.com",
+      "url": "https://example.com/",
+      "firecrawl": [
+        {
+          "ms": 156,
+          "ok": true,
+          "status": 200,
+          "chars": 959,
+          "tokens": 220,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 149,
+          "ok": true,
+          "status": 200,
+          "chars": 959,
+          "tokens": 220,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 142,
+          "ok": true,
+          "status": 200,
+          "chars": 959,
+          "tokens": 220,
+          "actionable": 1,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 149,
+        "tokens": 220,
+        "actionable": 1,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "docs",
+      "name": "MDN JavaScript",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+      "firecrawl": [
+        {
+          "ms": 1207,
+          "ok": true,
+          "status": 200,
+          "chars": 14090,
+          "tokens": 3299,
+          "actionable": 87,
+          "error": null
+        },
+        {
+          "ms": 226,
+          "ok": true,
+          "status": 200,
+          "chars": 14090,
+          "tokens": 3299,
+          "actionable": 87,
+          "error": null
+        },
+        {
+          "ms": 270,
+          "ok": true,
+          "status": 200,
+          "chars": 14090,
+          "tokens": 3299,
+          "actionable": 87,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 270,
+        "tokens": 3299,
+        "actionable": 87,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "docs",
+      "name": "Next.js docs",
+      "url": "https://nextjs.org/docs",
+      "firecrawl": [
+        {
+          "ms": 175,
+          "ok": true,
+          "status": 200,
+          "chars": 3896,
+          "tokens": 888,
+          "actionable": 23,
+          "error": null
+        },
+        {
+          "ms": 189,
+          "ok": true,
+          "status": 200,
+          "chars": 3896,
+          "tokens": 888,
+          "actionable": 23,
+          "error": null
+        },
+        {
+          "ms": 180,
+          "ok": true,
+          "status": 200,
+          "chars": 3896,
+          "tokens": 888,
+          "actionable": 23,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 180,
+        "tokens": 888,
+        "actionable": 23,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "ecommerce",
+      "name": "books.toscrape product",
+      "url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+      "firecrawl": [
+        {
+          "ms": 198,
+          "ok": true,
+          "status": 200,
+          "chars": 1576,
+          "tokens": 390,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 168,
+          "ok": true,
+          "status": 200,
+          "chars": 1576,
+          "tokens": 390,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 153,
+          "ok": true,
+          "status": 200,
+          "chars": 1576,
+          "tokens": 390,
+          "actionable": 1,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 168,
+        "tokens": 390,
+        "actionable": 1,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "listing",
+      "name": "quotes.toscrape",
+      "url": "https://quotes.toscrape.com/",
+      "firecrawl": [
+        {
+          "ms": 189,
+          "ok": true,
+          "status": 200,
+          "chars": 4240,
+          "tokens": 1244,
+          "actionable": 52,
+          "error": null
+        },
+        {
+          "ms": 150,
+          "ok": true,
+          "status": 200,
+          "chars": 4240,
+          "tokens": 1244,
+          "actionable": 52,
+          "error": null
+        },
+        {
+          "ms": 263,
+          "ok": true,
+          "status": 200,
+          "chars": 4240,
+          "tokens": 1244,
+          "actionable": 52,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 189,
+        "tokens": 1244,
+        "actionable": 52,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "marketing",
+      "name": "python.org",
+      "url": "https://www.python.org/",
+      "firecrawl": [
+        {
+          "ms": 178,
+          "ok": true,
+          "status": 200,
+          "chars": 2075,
+          "tokens": 469,
+          "actionable": 14,
+          "error": null
+        },
+        {
+          "ms": 171,
+          "ok": true,
+          "status": 200,
+          "chars": 2075,
+          "tokens": 469,
+          "actionable": 14,
+          "error": null
+        },
+        {
+          "ms": 182,
+          "ok": true,
+          "status": 200,
+          "chars": 2075,
+          "tokens": 469,
+          "actionable": 14,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 178,
+        "tokens": 469,
+        "actionable": 14,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "marketing",
+      "name": "nodejs.org",
+      "url": "https://nodejs.org/en",
+      "firecrawl": [
+        {
+          "ms": 241,
+          "ok": true,
+          "status": 200,
+          "chars": 2621,
+          "tokens": 761,
+          "actionable": 13,
+          "error": null
+        },
+        {
+          "ms": 254,
+          "ok": true,
+          "status": 200,
+          "chars": 2621,
+          "tokens": 761,
+          "actionable": 13,
+          "error": null
+        },
+        {
+          "ms": 210,
+          "ok": true,
+          "status": 200,
+          "chars": 2621,
+          "tokens": 761,
+          "actionable": 13,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 241,
+        "tokens": 761,
+        "actionable": 13,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "marketing",
+      "name": "vercel.com",
+      "url": "https://vercel.com/",
+      "firecrawl": [
+        {
+          "ms": 225,
+          "ok": true,
+          "status": 200,
+          "chars": 2832,
+          "tokens": 693,
+          "actionable": 18,
+          "error": null
+        },
+        {
+          "ms": 214,
+          "ok": true,
+          "status": 200,
+          "chars": 2832,
+          "tokens": 693,
+          "actionable": 18,
+          "error": null
+        },
+        {
+          "ms": 198,
+          "ok": true,
+          "status": 200,
+          "chars": 2832,
+          "tokens": 693,
+          "actionable": 18,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 214,
+        "tokens": 693,
+        "actionable": 18,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "pricing",
+      "name": "Stripe pricing",
+      "url": "https://stripe.com/pricing",
+      "firecrawl": [
+        {
+          "ms": 328,
+          "ok": true,
+          "status": 200,
+          "chars": 6663,
+          "tokens": 1414,
+          "actionable": 28,
+          "error": null
+        },
+        {
+          "ms": 306,
+          "ok": true,
+          "status": 200,
+          "chars": 6663,
+          "tokens": 1414,
+          "actionable": 28,
+          "error": null
+        },
+        {
+          "ms": 266,
+          "ok": true,
+          "status": 200,
+          "chars": 6663,
+          "tokens": 1414,
+          "actionable": 28,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 306,
+        "tokens": 1414,
+        "actionable": 28,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "form",
+      "name": "httpbin form",
+      "url": "https://httpbin.org/forms/post",
+      "firecrawl": [
+        {
+          "ms": 215,
+          "ok": true,
+          "status": 200,
+          "chars": 183,
+          "tokens": 42,
+          "actionable": 0,
+          "error": null
+        },
+        {
+          "ms": 186,
+          "ok": true,
+          "status": 200,
+          "chars": 183,
+          "tokens": 42,
+          "actionable": 0,
+          "error": null
+        },
+        {
+          "ms": 613,
+          "ok": true,
+          "status": 200,
+          "chars": 183,
+          "tokens": 42,
+          "actionable": 0,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 215,
+        "tokens": 42,
+        "actionable": 0,
+        "success": "3/3"
+      }
+    },
+    {
+      "type": "portal",
+      "name": "wikipedia.org",
+      "url": "https://www.wikipedia.org/",
+      "firecrawl": [
+        {
+          "ms": 537,
+          "ok": true,
+          "status": 200,
+          "chars": 3038,
+          "tokens": 724,
+          "actionable": 7,
+          "error": null
+        },
+        {
+          "ms": 283,
+          "ok": true,
+          "status": 200,
+          "chars": 3038,
+          "tokens": 724,
+          "actionable": 7,
+          "error": null
+        },
+        {
+          "ms": 220,
+          "ok": true,
+          "status": 200,
+          "chars": 3038,
+          "tokens": 724,
+          "actionable": 7,
+          "error": null
+        }
+      ],
+      "firecrawlMedian": {
+        "ms": 283,
+        "tokens": 724,
+        "actionable": 7,
+        "success": "3/3"
+      }
+    }
+  ]
+}

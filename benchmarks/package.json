@@ -1,0 +1,17 @@
+{
+  "name": "hollow-benchmarks",
+  "version": "1.0.0",
+  "description": "hollow vs Playwright vs Firecrawl benchmark",
+  "scripts": {
+    "bench": "node bench.js",
+    "firecrawl": "node firecrawl.js",
+    "report": "node report.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "gpt-tokenizer": "^4.1.2",
+    "playwright-core": "^1.66.1"
+  }
+}

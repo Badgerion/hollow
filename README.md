@@ -269,6 +269,25 @@ No binaries. No Docker. No Chromium. A standard Next.js deploy. Sessions stored 
 
 ---
 
+## Benchmark
+
+Measured Dec 2026, 18 perceive tasks, 3 runs each, median reported.
+Full methodology, raw data, and limitations: [benchmarks/BENCHMARK.md](benchmarks/BENCHMARK.md).
+
+| System | Median latency | Median output tokens | Perceive success |
+|---|---|---|---|
+| hollow (live, Vercel) | 858 ms | 3,929 | 54/54 |
+| Playwright (local Chromium, aria snapshot) | 550 ms | 3,695 | 54/54 |
+| Firecrawl (markdown scrape, read-only) | 248 ms | 1,244 | 54/54 |
+
+Read that honestly: Firecrawl is fastest and smallest for reading pages,
+and cannot act. Playwright warm is faster than hollow live on small
+pages. hollow wins where pages are heavy (BBC News 1,311 ms vs
+Playwright 2,320 ms; Wikipedia article 14,578 tokens vs 187,301 for a
+Playwright aria snapshot) and needs no browser binary or idle machine.
+Act tasks and failures are in the benchmark file, unhidden.
+
+
 ## Contributing
 
 Most valuable right now:

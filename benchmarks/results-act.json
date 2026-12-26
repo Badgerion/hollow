@@ -1,0 +1,108 @@
+{
+  "meta": {
+    "date": "2026-12-26T03:27:59.767Z",
+    "hollowUrl": "https://hollow-tan-omega.vercel.app",
+    "label": "live",
+    "runs": 3,
+    "tokenizer": "gpt-tokenizer cl100k_base",
+    "firecrawl": "skipped",
+    "node": "v24.22.1",
+    "platform": "linux x64"
+  },
+  "perceive": [],
+  "act": [
+    {
+      "name": "wikipedia.org click English",
+      "url": "https://www.wikipedia.org/",
+      "firecrawl": "N/A (read-only)",
+      "hollow": {
+        "ok": false,
+        "ms": 545,
+        "perceiveMs": 600,
+        "tier": null,
+        "error": "Session sess:d4638f0a-ec43-4270-9d49-39d012a931ac not found or expired"
+      },
+      "playwright": {
+        "ok": true,
+        "ms": 2225,
+        "finalUrl": "https://en.wikipedia.org/wiki/Main_Page",
+        "error": null
+      }
+    },
+    {
+      "name": "HN click new",
+      "url": "https://news.ycombinator.com/",
+      "firecrawl": "N/A (read-only)",
+      "hollow": {
+        "ok": true,
+        "ms": 1674,
+        "perceiveMs": 3093,
+        "tier": "text",
+        "error": null
+      },
+      "playwright": {
+        "ok": true,
+        "ms": 880,
+        "finalUrl": "https://news.ycombinator.com/newest",
+        "error": null
+      }
+    },
+    {
+      "name": "quotes.toscrape click Login",
+      "url": "https://quotes.toscrape.com/",
+      "firecrawl": "N/A (read-only)",
+      "hollow": {
+        "ok": true,
+        "ms": 1840,
+        "perceiveMs": 409,
+        "tier": "hollow",
+        "error": null
+      },
+      "playwright": {
+        "ok": true,
+        "ms": 1878,
+        "finalUrl": "https://quotes.toscrape.com/login",
+        "error": null
+      }
+    },
+    {
+      "name": "GitHub login fill username",
+      "url": "https://github.com/login",
+      "firecrawl": "N/A (read-only)",
+      "hollow": {
+        "ok": false,
+        "ms": 1535,
+        "perceiveMs": 248,
+        "tier": "hollow",
+        "error": null
+      },
+      "playwright": {
+        "ok": true,
+        "ms": 183,
+        "finalUrl": "https://github.com/login",
+        "error": null
+      }
+    },
+    {
+      "name": "books.toscrape click Travel category",
+      "url": "https://books.toscrape.com/",
+      "firecrawl": "N/A (read-only)",
+      "hollow": {
+        "ok": false,
+        "ms": 2455,
+        "perceiveMs": 853,
+        "tier": "hollow",
+        "error": null
+      },
+      "playwright": {
+        "ok": true,
+        "ms": 818,
+        "finalUrl": "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+        "error": null
+      }
+    }
+  ],
+  "coldStart": {
+    "playwrightBrowserLaunchMs": 2790
+  }
+}

@@ -1,0 +1,1494 @@
+{
+  "meta": {
+    "date": "2026-12-26T03:29:15.728Z",
+    "hollowUrl": "https://hollow-tan-omega.vercel.app",
+    "label": "live",
+    "runs": 3,
+    "tokenizer": "gpt-tokenizer cl100k_base",
+    "firecrawl": "skipped",
+    "node": "v24.22.1",
+    "platform": "linux x64"
+  },
+  "perceive": [
+    {
+      "type": "text",
+      "name": "Hacker News",
+      "url": "https://news.ycombinator.com/",
+      "hollow": [
+        {
+          "ms": 1900,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 10445,
+          "tokens": 3861,
+          "actionable": 167,
+          "error": null
+        },
+        {
+          "ms": 560,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 10445,
+          "tokens": 3861,
+          "actionable": 167,
+          "error": null
+        },
+        {
+          "ms": 509,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 10445,
+          "tokens": 3861,
+          "actionable": 167,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 1516,
+          "ok": true,
+          "chars": 36461,
+          "tokens": 9092,
+          "actionable": 197,
+          "error": null
+        },
+        {
+          "ms": 291,
+          "ok": true,
+          "chars": 36461,
+          "tokens": 9092,
+          "actionable": 197,
+          "error": null
+        },
+        {
+          "ms": 315,
+          "ok": true,
+          "chars": 36461,
+          "tokens": 9092,
+          "actionable": 197,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 560,
+        "tokens": 3861,
+        "actionable": 167,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 315,
+        "tokens": 9092,
+        "actionable": 197,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "text",
+      "name": "Wikipedia article",
+      "url": "https://en.wikipedia.org/wiki/Artificial_intelligence",
+      "hollow": [
+        {
+          "ms": 1207,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 41312,
+          "tokens": 14578,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 1319,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 41312,
+          "tokens": 14578,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 839,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 41312,
+          "tokens": 14578,
+          "actionable": 200,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 3022,
+          "ok": true,
+          "chars": 698418,
+          "tokens": 183832,
+          "actionable": 4154,
+          "error": null
+        },
+        {
+          "ms": 1854,
+          "ok": true,
+          "chars": 711088,
+          "tokens": 187301,
+          "actionable": 4154,
+          "error": null
+        },
+        {
+          "ms": 1649,
+          "ok": true,
+          "chars": 711088,
+          "tokens": 187301,
+          "actionable": 4154,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 1207,
+        "tokens": 14578,
+        "actionable": 200,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 1854,
+        "tokens": 187301,
+        "actionable": 4154,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "table",
+      "name": "Wikipedia population table",
+      "url": "https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population",
+      "hollow": [
+        {
+          "ms": 862,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 31437,
+          "tokens": 14193,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 2133,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 31437,
+          "tokens": 14193,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 980,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 31437,
+          "tokens": 14193,
+          "actionable": 200,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 1993,
+          "ok": true,
+          "chars": 344585,
+          "tokens": 91498,
+          "actionable": 1747,
+          "error": null
+        },
+        {
+          "ms": 1290,
+          "ok": true,
+          "chars": 337259,
+          "tokens": 89517,
+          "actionable": 1747,
+          "error": null
+        },
+        {
+          "ms": 1328,
+          "ok": true,
+          "chars": 337259,
+          "tokens": 89517,
+          "actionable": 1747,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 980,
+        "tokens": 14193,
+        "actionable": 200,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 1328,
+        "tokens": 89517,
+        "actionable": 1747,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "spa",
+      "name": "react.dev",
+      "url": "https://react.dev/",
+      "hollow": [
+        {
+          "ms": 1223,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 24168,
+          "tokens": 4981,
+          "actionable": 144,
+          "error": null
+        },
+        {
+          "ms": 875,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 24168,
+          "tokens": 4981,
+          "actionable": 144,
+          "error": null
+        },
+        {
+          "ms": 863,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 24168,
+          "tokens": 4981,
+          "actionable": 144,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 5078,
+          "ok": true,
+          "chars": 19265,
+          "tokens": 5595,
+          "actionable": 104,
+          "error": null
+        },
+        {
+          "ms": 831,
+          "ok": true,
+          "chars": 19265,
+          "tokens": 5595,
+          "actionable": 104,
+          "error": null
+        },
+        {
+          "ms": 648,
+          "ok": true,
+          "chars": 19265,
+          "tokens": 5595,
+          "actionable": 104,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 875,
+        "tokens": 4981,
+        "actionable": 144,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 831,
+        "tokens": 5595,
+        "actionable": 104,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "news",
+      "name": "BBC News",
+      "url": "https://www.bbc.com/news",
+      "hollow": [
+        {
+          "ms": 1311,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 21558,
+          "tokens": 5405,
+          "actionable": 190,
+          "error": null
+        },
+        {
+          "ms": 2369,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 21558,
+          "tokens": 5405,
+          "actionable": 190,
+          "error": null
+        },
+        {
+          "ms": 1228,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 21558,
+          "tokens": 5405,
+          "actionable": 190,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 8361,
+          "ok": true,
+          "chars": 33346,
+          "tokens": 8256,
+          "actionable": 115,
+          "error": null
+        },
+        {
+          "ms": 2320,
+          "ok": true,
+          "chars": 32554,
+          "tokens": 8116,
+          "actionable": 115,
+          "error": null
+        },
+        {
+          "ms": 684,
+          "ok": true,
+          "chars": 33346,
+          "tokens": 8256,
+          "actionable": 115,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 1311,
+        "tokens": 5405,
+        "actionable": 190,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 2320,
+        "tokens": 8256,
+        "actionable": 115,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "form",
+      "name": "GitHub login",
+      "url": "https://github.com/login",
+      "hollow": [
+        {
+          "ms": 1059,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.9,
+          "chars": 3061,
+          "tokens": 1047,
+          "actionable": 33,
+          "error": null
+        },
+        {
+          "ms": 913,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.9,
+          "chars": 3061,
+          "tokens": 1047,
+          "actionable": 33,
+          "error": null
+        },
+        {
+          "ms": 591,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.9,
+          "chars": 3061,
+          "tokens": 1047,
+          "actionable": 33,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 6161,
+          "ok": true,
+          "chars": 1020,
+          "tokens": 278,
+          "actionable": 12,
+          "error": null
+        },
+        {
+          "ms": 520,
+          "ok": true,
+          "chars": 1020,
+          "tokens": 278,
+          "actionable": 12,
+          "error": null
+        },
+        {
+          "ms": 359,
+          "ok": true,
+          "chars": 1020,
+          "tokens": 278,
+          "actionable": 12,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 913,
+        "tokens": 1047,
+        "actionable": 33,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 520,
+        "tokens": 278,
+        "actionable": 12,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "blog",
+      "name": "overreacted.io",
+      "url": "https://overreacted.io/",
+      "hollow": [
+        {
+          "ms": 815,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.95,
+          "chars": 3652,
+          "tokens": 1425,
+          "actionable": 61,
+          "error": null
+        },
+        {
+          "ms": 858,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.95,
+          "chars": 3652,
+          "tokens": 1425,
+          "actionable": 61,
+          "error": null
+        },
+        {
+          "ms": 1863,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.95,
+          "chars": 3652,
+          "tokens": 1425,
+          "actionable": 61,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 3200,
+          "ok": true,
+          "chars": 12523,
+          "tokens": 3693,
+          "actionable": 61,
+          "error": null
+        },
+        {
+          "ms": 375,
+          "ok": true,
+          "chars": 12531,
+          "tokens": 3695,
+          "actionable": 61,
+          "error": null
+        },
+        {
+          "ms": 375,
+          "ok": true,
+          "chars": 12531,
+          "tokens": 3695,
+          "actionable": 61,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 858,
+        "tokens": 1425,
+        "actionable": 61,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 375,
+        "tokens": 3695,
+        "actionable": 61,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "simple",
+      "name": "example.com",
+      "url": "https://example.com/",
+      "hollow": [
+        {
+          "ms": 804,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 76,
+          "tokens": 34,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 551,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 76,
+          "tokens": 34,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 620,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 76,
+          "tokens": 34,
+          "actionable": 1,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 1906,
+          "ok": true,
+          "chars": 1047,
+          "tokens": 245,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 251,
+          "ok": true,
+          "chars": 1047,
+          "tokens": 245,
+          "actionable": 1,
+          "error": null
+        },
+        {
+          "ms": 232,
+          "ok": true,
+          "chars": 1047,
+          "tokens": 245,
+          "actionable": 1,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 620,
+        "tokens": 34,
+        "actionable": 1,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 251,
+        "tokens": 245,
+        "actionable": 1,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "docs",
+      "name": "MDN JavaScript",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+      "hollow": [
+        {
+          "ms": 634,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 25335,
+          "tokens": 7148,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 539,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 25335,
+          "tokens": 7148,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 519,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 25335,
+          "tokens": 7148,
+          "actionable": 200,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 1369,
+          "ok": true,
+          "chars": 23992,
+          "tokens": 6384,
+          "actionable": 149,
+          "error": null
+        },
+        {
+          "ms": 224,
+          "ok": true,
+          "chars": 23857,
+          "tokens": 6341,
+          "actionable": 148,
+          "error": null
+        },
+        {
+          "ms": 233,
+          "ok": true,
+          "chars": 23857,
+          "tokens": 6341,
+          "actionable": 148,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 539,
+        "tokens": 7148,
+        "actionable": 200,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 233,
+        "tokens": 6341,
+        "actionable": 148,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "docs",
+      "name": "Next.js docs",
+      "url": "https://nextjs.org/docs",
+      "hollow": [
+        {
+          "ms": 700,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 16856,
+          "tokens": 3455,
+          "actionable": 163,
+          "error": null
+        },
+        {
+          "ms": 1583,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 16856,
+          "tokens": 3455,
+          "actionable": 163,
+          "error": null
+        },
+        {
+          "ms": 791,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 16856,
+          "tokens": 3455,
+          "actionable": 163,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 1405,
+          "ok": true,
+          "chars": 14196,
+          "tokens": 3639,
+          "actionable": 114,
+          "error": null
+        },
+        {
+          "ms": 472,
+          "ok": true,
+          "chars": 14230,
+          "tokens": 3652,
+          "actionable": 115,
+          "error": null
+        },
+        {
+          "ms": 473,
+          "ok": true,
+          "chars": 14230,
+          "tokens": 3652,
+          "actionable": 115,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 791,
+        "tokens": 3455,
+        "actionable": 163,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 473,
+        "tokens": 3652,
+        "actionable": 115,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "ecommerce",
+      "name": "books.toscrape product",
+      "url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+      "hollow": [
+        {
+          "ms": 2362,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 979,
+          "tokens": 264,
+          "actionable": 5,
+          "error": null
+        },
+        {
+          "ms": 2019,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 979,
+          "tokens": 264,
+          "actionable": 5,
+          "error": null
+        },
+        {
+          "ms": 1987,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 979,
+          "tokens": 264,
+          "actionable": 5,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 3433,
+          "ok": true,
+          "chars": 2615,
+          "tokens": 710,
+          "actionable": 5,
+          "error": null
+        },
+        {
+          "ms": 340,
+          "ok": true,
+          "chars": 2615,
+          "tokens": 710,
+          "actionable": 5,
+          "error": null
+        },
+        {
+          "ms": 346,
+          "ok": true,
+          "chars": 2615,
+          "tokens": 710,
+          "actionable": 5,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 2019,
+        "tokens": 264,
+        "actionable": 5,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 346,
+        "tokens": 710,
+        "actionable": 5,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "listing",
+      "name": "quotes.toscrape",
+      "url": "https://quotes.toscrape.com/",
+      "hollow": [
+        {
+          "ms": 768,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.95,
+          "chars": 4304,
+          "tokens": 1702,
+          "actionable": 55,
+          "error": null
+        },
+        {
+          "ms": 2124,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.95,
+          "chars": 4304,
+          "tokens": 1702,
+          "actionable": 55,
+          "error": null
+        },
+        {
+          "ms": 858,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.95,
+          "chars": 4304,
+          "tokens": 1702,
+          "actionable": 55,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 976,
+          "ok": true,
+          "chars": 4266,
+          "tokens": 1434,
+          "actionable": 55,
+          "error": null
+        },
+        {
+          "ms": 289,
+          "ok": true,
+          "chars": 4266,
+          "tokens": 1434,
+          "actionable": 55,
+          "error": null
+        },
+        {
+          "ms": 321,
+          "ok": true,
+          "chars": 4266,
+          "tokens": 1434,
+          "actionable": 55,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 858,
+        "tokens": 1702,
+        "actionable": 55,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 321,
+        "tokens": 1434,
+        "actionable": 55,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "marketing",
+      "name": "python.org",
+      "url": "https://www.python.org/",
+      "hollow": [
+        {
+          "ms": 676,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 21633,
+          "tokens": 5435,
+          "actionable": 277,
+          "error": null
+        },
+        {
+          "ms": 914,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 21633,
+          "tokens": 5435,
+          "actionable": 277,
+          "error": null
+        },
+        {
+          "ms": 855,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 21633,
+          "tokens": 5435,
+          "actionable": 277,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 3655,
+          "ok": true,
+          "chars": 17778,
+          "tokens": 4748,
+          "actionable": 144,
+          "error": null
+        },
+        {
+          "ms": 481,
+          "ok": true,
+          "chars": 18748,
+          "tokens": 4974,
+          "actionable": 148,
+          "error": null
+        },
+        {
+          "ms": 578,
+          "ok": true,
+          "chars": 18748,
+          "tokens": 4974,
+          "actionable": 148,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 855,
+        "tokens": 5435,
+        "actionable": 277,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 578,
+        "tokens": 4974,
+        "actionable": 148,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "marketing",
+      "name": "nodejs.org",
+      "url": "https://nodejs.org/en",
+      "hollow": [
+        {
+          "ms": 1075,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 7463,
+          "tokens": 1764,
+          "actionable": 137,
+          "error": null
+        },
+        {
+          "ms": 718,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 7463,
+          "tokens": 1764,
+          "actionable": 137,
+          "error": null
+        },
+        {
+          "ms": 795,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 7463,
+          "tokens": 1764,
+          "actionable": 137,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 2655,
+          "ok": true,
+          "chars": 5436,
+          "tokens": 1602,
+          "actionable": 68,
+          "error": null
+        },
+        {
+          "ms": 1302,
+          "ok": true,
+          "chars": 5470,
+          "tokens": 1611,
+          "actionable": 69,
+          "error": null
+        },
+        {
+          "ms": 580,
+          "ok": true,
+          "chars": 5470,
+          "tokens": 1611,
+          "actionable": 69,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 795,
+        "tokens": 1764,
+        "actionable": 137,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 1302,
+        "tokens": 1611,
+        "actionable": 69,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "marketing",
+      "name": "vercel.com",
+      "url": "https://vercel.com/",
+      "hollow": [
+        {
+          "ms": 871,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 18239,
+          "tokens": 3929,
+          "actionable": 186,
+          "error": null
+        },
+        {
+          "ms": 2050,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 18239,
+          "tokens": 3929,
+          "actionable": 186,
+          "error": null
+        },
+        {
+          "ms": 1855,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 0.85,
+          "chars": 18239,
+          "tokens": 3929,
+          "actionable": 186,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 2113,
+          "ok": true,
+          "chars": 10475,
+          "tokens": 2922,
+          "actionable": 106,
+          "error": null
+        },
+        {
+          "ms": 1275,
+          "ok": true,
+          "chars": 10123,
+          "tokens": 2817,
+          "actionable": 101,
+          "error": null
+        },
+        {
+          "ms": 1391,
+          "ok": true,
+          "chars": 10475,
+          "tokens": 2922,
+          "actionable": 106,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 1855,
+        "tokens": 3929,
+        "actionable": 186,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 1391,
+        "tokens": 2922,
+        "actionable": 106,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "pricing",
+      "name": "Stripe pricing",
+      "url": "https://stripe.com/pricing",
+      "hollow": [
+        {
+          "ms": 1535,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 21659,
+          "tokens": 5806,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 1148,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 21576,
+          "tokens": 5793,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 399,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 21576,
+          "tokens": 5793,
+          "actionable": 200,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 6718,
+          "ok": true,
+          "chars": 34544,
+          "tokens": 9528,
+          "actionable": 228,
+          "error": null
+        },
+        {
+          "ms": 605,
+          "ok": true,
+          "chars": 34544,
+          "tokens": 9528,
+          "actionable": 228,
+          "error": null
+        },
+        {
+          "ms": 1172,
+          "ok": true,
+          "chars": 34544,
+          "tokens": 9528,
+          "actionable": 228,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 1148,
+        "tokens": 5793,
+        "actionable": 200,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 1172,
+        "tokens": 9528,
+        "actionable": 228,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "form",
+      "name": "httpbin form",
+      "url": "https://httpbin.org/forms/post",
+      "hollow": [
+        {
+          "ms": 817,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 1121,
+          "tokens": 443,
+          "actionable": 13,
+          "error": null
+        },
+        {
+          "ms": 608,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 1121,
+          "tokens": 443,
+          "actionable": 13,
+          "error": null
+        },
+        {
+          "ms": 723,
+          "ok": true,
+          "status": 200,
+          "tier": "hollow",
+          "confidence": 1,
+          "chars": 1121,
+          "tokens": 443,
+          "actionable": 13,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 1575,
+          "ok": true,
+          "chars": 912,
+          "tokens": 248,
+          "actionable": 13,
+          "error": null
+        },
+        {
+          "ms": 343,
+          "ok": true,
+          "chars": 912,
+          "tokens": 248,
+          "actionable": 13,
+          "error": null
+        },
+        {
+          "ms": 311,
+          "ok": true,
+          "chars": 912,
+          "tokens": 248,
+          "actionable": 13,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 723,
+        "tokens": 443,
+        "actionable": 13,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 343,
+        "tokens": 248,
+        "actionable": 13,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    },
+    {
+      "type": "portal",
+      "name": "wikipedia.org",
+      "url": "https://www.wikipedia.org/",
+      "hollow": [
+        {
+          "ms": 534,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 12220,
+          "tokens": 4344,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 2393,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 12220,
+          "tokens": 4344,
+          "actionable": 200,
+          "error": null
+        },
+        {
+          "ms": 476,
+          "ok": true,
+          "status": 200,
+          "tier": "text",
+          "confidence": 0.95,
+          "chars": 12220,
+          "tokens": 4344,
+          "actionable": 200,
+          "error": null
+        }
+      ],
+      "playwright": [
+        {
+          "ms": 2565,
+          "ok": true,
+          "chars": 9870,
+          "tokens": 2805,
+          "actionable": 51,
+          "error": null
+        },
+        {
+          "ms": 550,
+          "ok": true,
+          "chars": 9870,
+          "tokens": 2805,
+          "actionable": 51,
+          "error": null
+        },
+        {
+          "ms": 528,
+          "ok": true,
+          "chars": 9870,
+          "tokens": 2805,
+          "actionable": 51,
+          "error": null
+        }
+      ],
+      "firecrawl": [],
+      "hollowMedian": {
+        "ms": 534,
+        "tokens": 4344,
+        "actionable": 200,
+        "success": "3/3"
+      },
+      "playwrightMedian": {
+        "ms": 550,
+        "tokens": 2805,
+        "actionable": 51,
+        "success": "3/3"
+      },
+      "firecrawlMedian": {
+        "success": "0/0"
+      }
+    }
+  ],
+  "act": [],
+  "coldStart": {
+    "playwrightBrowserLaunchMs": 88
+  }
+}
