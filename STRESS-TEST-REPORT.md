@@ -243,3 +243,98 @@ Live after Vercel deploy of 5bd30a5, two runs each:
   pre-existing issue as the text tier.
 - Items 3 to 9 above still stand. Item 2 is now labeled honestly but
   geometry on large pages is still absent.
+
+## Latency round (Dec 25, 2026 evening MST)
+
+Baseline live, 3 runs each, wall clock: BBC 15.4 to 16.7s (text fallback,
+conf 0.50, 200 actionable), react.dev 11.4 to 11.7s (partial, conf 0.60,
+144), HN 3.5 to 5.2s (text, conf 0.95, 166), GitHub login 38.6 to 41.4s
+(partial, conf 0.50, 33), overreacted 12.8 to 12.9s (hollow, conf 0.80,
+61), Wikipedia AI 17.9 to 19.1s (text, conf 0.95, 200).
+
+Where the time was going, from the timings field plus wall clock:
+- Fetch was never the problem: 0.02 to 0.7s. Direct curl floor under 1.2s
+  for every target site.
+- Happy DOM: BBC 9.9s, react.dev 6.3s. External subresource loading plus
+  the fixed 5s JS wait. BBC hydration then wiped the DOM, so the wait
+  bought a text fallback.
+- Yoga/CSS: GitHub login 32s in layout. getComputedStyle over loaded
+  external stylesheets on a small page.
+- Session save, invisible in timings because total was stamped before it:
+  HN total 78ms but wall 3.6s, Wikipedia total 27ms but wall 18s. Two
+  causes stacked: brotli quality 11 (about 6s on a 2.4MB page locally,
+  28ms at quality 4) and Redis latency that grows per request on a warm
+  instance (160ms to 3.9s over 12 sequential perceives, event loop lag
+  about 1ms, heap stable). Root cause found via /api/health: the
+  configured Redis Cloud host no longer resolves in DNS (ENOTFOUND, the
+  instance is gone), so every Redis command was queueing into retries.
+  Sessions were only ever surviving in per-instance memory, which is
+  also why Matrix Mirror showed "Session not found" and never populated
+  the Ghost DOM: perceive, stream, and session endpoints land on
+  different instances with no shared store.
+
+Optimizations shipped:
+1. Timings now include parse, jsWait, session, sessionDetail
+   (compress/kv/index), eventLoopLagMs, heapUsedMb, and total is stamped
+   after session save.
+2. SSR-rich pages (15+ actionable elements in server HTML) skip external
+   JS/CSS file loading; inline scripts still run. This preserves SSR
+   content instead of letting hydration destroy it, and removes the
+   subresource cost. Act still loads external bundles for real handlers.
+3. JS settle wait is quiet/wipe aware: cap 1.5s SSR-rich, 3s otherwise,
+   stops after 300ms of stable actionable count, bails early on
+   hydration wipe. Iframes no longer load.
+4. Confidence honesty: geometry from inline styles without external
+   stylesheets deducts 0.05 with the reason named. Structure-only maps
+   keep their existing 0.15 deduction.
+5. Session compression brotli quality 4, index write parallel, then
+   per-session index key (no read-modify-write), SSE publishes batched
+   into one multi-value RPUSH per 400ms, separate Redis connection role
+   for events.
+6. Redis circuit breaker: after a connection error, fall back to
+   in-memory for 60s instead of paying retry latency on every request.
+   Session persistence is bounded at 800ms on the response path with the
+   remainder handed to waitUntil, and a synchronous in-memory copy keeps
+   immediate act calls working.
+7. Matrix Mirror renders from the perceive response itself (stashed in
+   sessionStorage), navigate/refresh/ghost-click apply results directly,
+   and the stream endpoint sends a session snapshot (dom_delta, gdg_map,
+   confidence, tier) on connect. Mirror no longer depends on Redis.
+8. includeDomDelta: false option to omit full page HTML from responses.
+
+Live after deploy, 3 runs each, wall clock:
+- BBC: 2.88s, 2.85s, 1.50s, then 1.45s and 1.24s. Hollow tier (was text
+  fallback), conf 0.85 (was 0.50), 190 actionable, 21558 map chars.
+- react.dev: 0.94s, 0.87s, 0.73s, then 0.97s and 0.86s. Hollow (was
+  partial), conf 0.85 (was 0.60), 144 actionable, 24168 chars.
+- HN: 0.73s, 0.57s, 0.62s, then 0.63s and 0.44s. Text, conf 0.95, 167.
+- GitHub login: 0.79s, 0.63s, 0.50s (was about 40s). Hollow, conf 0.90,
+  33 actionable. Act fill verified live, value persisted in domDelta.
+- overreacted: 0.82s, 0.79s, 0.67s (was about 12.9s). Hollow, conf
+  0.95, 61 actionable.
+- Wikipedia AI: 1.45s, 1.60s, 1.60s (was about 18s). Text, conf 0.95,
+  200 actionable. Remaining wall time is mostly domDelta transfer of a
+  2.4MB page; includeDomDelta false removes it.
+
+Local verification: tsc clean, build passes, test:perceive passes.
+Local matrix: BBC 1.12s hollow conf 0.85 190, react.dev 0.53s 144,
+HN 0.61s text 166, GitHub login 0.76s conf 0.90 33, overreacted 1.27s
+61, Wikipedia 0.95s 200. Form fill persistence, session resume,
+hydration-wipe text fallback, and delayed-render SPA shell all verified
+locally. Live stream check: connect event says Session found and the
+snapshot dom_delta for HN arrives immediately.
+
+Remaining floor and open items:
+- Redis is dead until Gb provisions a replacement (Upstash REST env vars
+  KV_REST_API_URL/TOKEN or UPSTASH_REDIS_REST_URL/TOKEN, or a live
+  REDIS_URL). Until then sessions are per-instance memory: act works
+  when it lands on the same warm instance (verified live), cross-instance
+  session GET and the sessions list can miss, and SSE events only reach
+  same-instance subscribers. Mirror rendering no longer depends on it.
+- BBC wall clock still exceeds pipeline total by about 1 to 1.7s on
+  some runs: domDelta transfer (383KB HTML) plus rate-limit check.
+- Act on GitHub login took 6.5 to 12.3s live because act loads external
+  bundles for real handlers and re-perceives. Perceive is fast; act is
+  the next latency target.
+- Text tier still truncates at 200 links with no marker, hidden inputs
+  still listed actionable, rate limit still 10/min per IP.
