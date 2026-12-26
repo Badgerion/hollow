@@ -55,8 +55,17 @@ export function buildElementTree(
   if (styles.visibility === 'hidden' || styles.display === 'none') return null;
 
   const tag = el.tagName.toLowerCase();
-  const text = getVisibleText(el);
   const actionable = isActionable(el);
+  const text = getVisibleText(el, actionable);
+  const inputType = tag === 'input' ? (el.getAttribute('type') ?? 'text') : undefined;
+  const isField = tag === 'input' || tag === 'textarea' || tag === 'select';
+  // Current value, so an agent can verify a fill landed. Password and
+  // hidden values are never exposed in the map.
+  let value: string | undefined;
+  if (isField && inputType !== 'password' && inputType !== 'hidden') {
+    const raw = (el as unknown as { value?: unknown }).value;
+    value = typeof raw === 'string' && raw ? raw : (el.getAttribute('value') ?? undefined);
+  }
 
   // Determine layout context this element provides to its children
   let myContext: LayoutContext = 'block';
@@ -80,9 +89,13 @@ export function buildElementTree(
     height: Math.round(box.height),
     isActionable: actionable,
     actionType: actionable ? getActionType(el) : undefined,
-    inputType: tag === 'input' ? (el.getAttribute('type') ?? 'text') : undefined,
+    inputType,
     href: tag === 'a' ? (el.getAttribute('href') ?? undefined) : undefined,
     placeholder: el.getAttribute('placeholder') ?? undefined,
+    name: isField
+      ? (el.getAttribute('name') ?? el.getAttribute('aria-label') ?? el.getAttribute('id') ?? undefined)
+      : undefined,
+    value,
     isAbsolute: styles.position === 'absolute',
     isFixed: styles.position === 'fixed',
     hasTransform: !!(styles.transform && styles.transform !== 'none'),
@@ -118,32 +131,44 @@ function coord(label: string, val: number): string {
   return `${label}:${val}`;
 }
 
-function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
-  const tag = el.tag;
+/** Label for an actionable element, including field name and value. */
+function actionableLabel(el: ElementLayout): string {
   const text = el.text ? ` "${el.text}"` : '';
+  if (el.inputType) {
+    let label = `[${el.id}] input:${el.inputType}`;
+    if (el.placeholder) label += ` (${el.placeholder})`;
+    if (el.name) label += ` name:${el.name}`;
+    if (el.value) label += ` value:"${el.value.replace(/"/g, "'").slice(0, 40)}"`;
+    return label;
+  }
+  if (el.tag === 'textarea' || el.tag === 'select') {
+    let label = `[${el.id}] ${el.tag}${text}`;
+    if (el.name) label += ` name:${el.name}`;
+    if (el.value && el.tag === 'select') label += ` value:"${el.value.replace(/"/g, "'").slice(0, 40)}"`;
+    return label;
+  }
+  return `[${el.id}] ${el.tag}${text}`;
+}
 
+function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
   if (el.isActionable && el.id !== null) {
     // Actionable leaf — full coordinate line
     const parts: string[] = [];
 
     if (structureOnly) {
       // No layout was computed: do not print fake 0,0,0,0 boxes.
-      const label = el.inputType
-        ? `[${el.id}] input:${el.inputType}${el.placeholder ? ` (${el.placeholder})` : ''}`
-        : `[${el.id}] ${tag}${text}`;
+      const label = actionableLabel(el);
       parts.push(`${indent}${label}${el.href ? `  href:${el.href}` : ''}`);
     } else if (el.layoutContext === 'grid' && el.gridCol !== undefined) {
       // Grid items: show col position instead of absolute coords
-      const label = `[${el.id}] ${tag}${text}`;
+      const label = actionableLabel(el);
       parts.push(`${indent}${pad(label, 30)} col:${el.gridCol}`);
       if (el.gridRow !== undefined && el.gridRow > 1) {
         parts[parts.length - 1] += `  row:${el.gridRow}`;
       }
     } else {
       // Flex/block items: show x, y, w, h
-      const label = el.inputType
-        ? `[${el.id}] input:${el.inputType}${el.placeholder ? ` (${el.placeholder})` : ''}`
-        : `[${el.id}] ${tag}${text}`;
+      const label = actionableLabel(el);
 
       const coords = [
         el.x > 0 || el.layoutContext !== 'flex' ? coord('x', el.x) : '',

@@ -94,6 +94,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
       if (action.type === 'fill' && action.value !== undefined) {
         (target as unknown as HTMLInputElement).value = action.value;
+        // The mutated DOM is persisted via outerHTML, which serializes
+        // attributes, not the value property. Mirror the fill into the
+        // attribute (or textarea text) so it survives re-perception and
+        // session storage. Password values are never written to markup.
+        const targetTag = target.tagName?.toLowerCase();
+        const targetType = (target.getAttribute?.('type') ?? 'text').toLowerCase();
+        if (targetTag === 'textarea') {
+          target.textContent = action.value;
+        } else if (targetTag === 'input' && targetType !== 'password') {
+          target.setAttribute('value', action.value);
+        }
         target.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }));
         target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
       } else if (action.type === 'click') {

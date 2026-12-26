@@ -323,7 +323,14 @@ export function getActionType(el: Element): 'click' | 'fill' | 'select' | 'hover
   return 'click';
 }
 
-export function getVisibleText(el: Element): string {
+export function getVisibleText(el: Element, includeDescendants = false): string {
+  // Actionable elements often wrap their label in inline markup
+  // (<a><strong>Travel</strong></a>, <button><span>Save</span></button>),
+  // so for those the full descendant text is the label. Containers keep
+  // direct text only: their subtree text is huge and never rendered.
+  if (includeDescendants) {
+    return (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  }
   // Walk text nodes directly inside this element (not children)
   let text = '';
   for (const node of Array.from(el.childNodes)) {

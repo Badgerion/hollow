@@ -35,6 +35,10 @@ export interface ElementLayout {
   inputType?: string;
   href?: string;
   placeholder?: string;
+  /** Form field name or aria-label, so agents can tell fields apart. */
+  name?: string;
+  /** Current field value. Never set for password or hidden inputs. */
+  value?: string;
 
   // Confidence signals
   isAbsolute: boolean;
