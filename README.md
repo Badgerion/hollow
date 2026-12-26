@@ -41,6 +41,8 @@ Matrix Mirror is the observability UI. Type any URL, watch it load in the Ghost 
 
 Scan the QR code from any active session. Paste the system prompt into Claude, GPT, or Gemini. Working browser in 30 seconds. No API key. No setup.
 
+The public demo runs on free tiers, so it is rate limited per IP: perceive allows a burst of 30 and refills at 20/min (300/hour cap), act a burst of 40 refilling at 30/min (450/hour cap), with a shared daily ceiling across both. That is plenty for trying it and for a real perceive-act agent loop. Responses carry `X-RateLimit-*` headers, and a 429 tells you which limit you hit. For unlimited use, deploy your own instance below, it also runs free.
+
 ![Matrix Mirror showing startpage loaded in the Ghost DOM](https://raw.githubusercontent.com/Badgerion/hollow/main/assets/Mirror-v2-1.png)
 ![Matrix Mirror showing Hacker News loaded in the Matrix Mirror with element badges, PARTIAL tier, 0.35 confidence](https://raw.githubusercontent.com/Badgerion/hollow/main/assets/Mirror-v2-3.png)
 

@@ -13,49 +13,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { perceive } from '@/lib/hollow/pipeline';
 import { getStateProvider } from '@/lib/hollow/state-provider';
 import type { PerceiveRequest } from '@/lib/hollow/types';
-import { Ratelimit } from '@upstash/ratelimit';
-import { Redis } from '@upstash/redis';
-
-// IP-based sliding-window rate limit: 10 requests per minute per IP.
-// Initialised lazily so the module loads cleanly in local dev without
-// UPSTASH_REDIS_REST_URL/TOKEN set (getRedis() guard keeps it safe).
-let _ratelimit: Ratelimit | null = null;
-function getRatelimit(): Ratelimit | null {
-  if (_ratelimit) return _ratelimit;
-  if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) return null;
-  _ratelimit = new Ratelimit({
-    redis: Redis.fromEnv(),
-    limiter: Ratelimit.slidingWindow(10, '1 m'),
-    prefix: 'hollow:rl',
-    analytics: false,
-  });
-  return _ratelimit;
-}
+import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
-  // ── Rate limiting ────────────────────────────────────────────────────────────
-  const rl = getRatelimit();
-  if (rl) {
-    const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? '127.0.0.1';
-    const { success, limit, remaining, reset } = await rl.limit(ip);
-    if (!success) {
-      return NextResponse.json(
-        {
-          error: 'rate_limited',
-          message: 'Hollow is rate limited during beta (10 req/min). Deploy your own instance: github.com/Badgerion/hollow',
-        },
-        {
-          status: 429,
-          headers: {
-            'X-RateLimit-Limit':     String(limit),
-            'X-RateLimit-Remaining': String(remaining),
-            'X-RateLimit-Reset':     String(reset),
-            'Retry-After':           String(Math.ceil((reset - Date.now()) / 1000)),
-          },
-        },
-      );
-    }
-  }
+  // Rate limiting: per-IP burst + sustained refill, per-IP hourly cap,
+  // and a global daily ceiling protecting the free-tier quotas.
+  // See lib/hollow/rate-limit.ts for the design and env knobs.
+  const verdict = await checkRateLimit(req, 'perceive');
+  if (!verdict.allowed) return rateLimitResponse('perceive', verdict);
 
   let body: Partial<PerceiveRequest>;
 
@@ -111,6 +76,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       status: 200,
       headers: {
         'Timing-Allow-Origin': '*',
+        ...verdict.headers,
       },
     });
   } catch (err) {

@@ -15,8 +15,13 @@ import { perceive } from '@/lib/hollow/pipeline';
 import { getEmitter } from '@/lib/hollow/sse-emitter';
 import { findFiberRoots, findFiberById } from '@/lib/hollow/vdom';
 import type { ActRequest } from '@/lib/hollow/types';
+import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  // Act was previously unlimited. Same three-layer design as perceive,
+  // with a little more headroom for fill-click pairs in an agent loop.
+  const verdict = await checkRateLimit(req, 'act');
+  if (!verdict.allowed) return rateLimitResponse('act', verdict);
   let body: Partial<ActRequest>;
 
   try {
@@ -59,7 +64,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       window.happyDOM.close();
       return NextResponse.json(
         await perceive({ url: action.url, sessionId: body.sessionId }),
-        { status: 200 }
+        { status: 200, headers: verdict.headers }
       );
     }
 
@@ -132,7 +137,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           window.happyDOM.close();
           return NextResponse.json(
             await perceive({ url: targetUrl, sessionId }),
-            { status: 200 }
+            { status: 200, headers: verdict.headers }
           );
         }
       }
@@ -163,7 +168,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Surface any intervention in the response for Matrix Mirror
     return NextResponse.json(
       { ...result, intervention: intervention ?? null, jsErrors },
-      { status: 200 }
+      { status: 200, headers: verdict.headers }
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Action failed';
