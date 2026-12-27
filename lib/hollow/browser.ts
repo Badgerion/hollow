@@ -472,7 +472,7 @@ export function recordNavigation(
   title?: string,
 ): HistoryEntry['transition'] {
   let transition: HistoryEntry['transition'] = 'navigate';
-  if (tab.currentUrl === url) {
+  if (tab.currentUrl === url && tab.events.some(e => e.type === 'navigate')) {
     transition = 'reload';
   } else if (tab.stackIndex > 0 && tab.stack[tab.stackIndex - 1] === url) {
     tab.stackIndex -= 1;
