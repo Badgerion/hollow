@@ -23,7 +23,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import type { StoredCookie, StorageHarvest } from './types';
+import type { StoredCookie, StorageHarvest, LiveConnectionRecord } from './types';
 import { sanitizeStorageSnapshot } from './storage';
 import { sanitizeJar, mergeCookies } from './cookies';
 import { getRedis, redisUsable } from './redis';
@@ -72,6 +72,15 @@ export interface DownloadRecord {
   at: number;
 }
 
+export interface VaultFileRecord {
+  id: string;
+  filename: string;
+  contentType: string;
+  bytes: number;
+  sha256: string;
+  at: number;
+}
+
 export interface Profile {
   profileId: string;
   settings: ProfileSettings;
@@ -83,6 +92,8 @@ export interface Profile {
   history: HistoryEntry[];
   /** Downloads shelf: metadata records; bytes live under download keys. */
   downloads: DownloadRecord[];
+  /** Upload vault metadata; bytes live under vault keys, never returned in lists. */
+  files: VaultFileRecord[];
   createdAt: number;
   updatedAt: number;
   version: number;
@@ -95,6 +106,8 @@ export interface TabCapabilities {
   fill: boolean;
   submit: boolean;
   download: boolean;
+  /** Attach profile vault files to file inputs. Denied unless granted. */
+  upload: boolean;
   /** Script injection into the page. Denied unless explicitly granted. */
   script: boolean;
 }
@@ -104,11 +117,12 @@ export const DEFAULT_CAPABILITIES: TabCapabilities = {
   fill: true,
   submit: true,
   download: false,
+  upload: false,
   script: false,
 };
 
 export interface TabEvent {
-  type: 'status' | 'navigate' | 'capability-denied' | 'created' | 'download' | 'sequence';
+  type: 'status' | 'navigate' | 'capability-denied' | 'created' | 'download' | 'sequence' | 'tab-opened' | 'upload' | 'connection' | 'form-submit';
   detail: string;
   at: number;
 }
@@ -116,6 +130,19 @@ export interface TabEvent {
 export interface Tab {
   tabId: string;
   profileId: string;
+  /** Tab that opened this one via window.open / target=_blank (phase 3). */
+  openerTabId?: string;
+  /** Vault file selections by elementId, re-applied at submit time. */
+  fileSelections: Record<string, string>;
+  /** Live connection registry (phase 3): observed and keeper-held wires. */
+  liveConnections: LiveConnectionRecord[];
+  /** Last known window scroll offsets. */
+  scrollState?: { x: number; y: number };
+  /** Upload session checkpoints for resumable uploads (phase 3). */
+  uploadSessions: {
+    id: string; fileId?: string; mechanism: string; route: string;
+    status: string; bytesSent: number; requests: number; updatedAt: number;
+  }[];
   /** Backing v1 session ID. Equal to tabId by construction. */
   sessionId: string;
   status: TabStatus;
@@ -237,6 +264,7 @@ export async function createProfile(settings?: unknown): Promise<Profile> {
     permissions: {},
     history: [],
     downloads: [],
+    files: [],
     createdAt: now,
     updatedAt: now,
     version: 1,
@@ -255,6 +283,7 @@ export async function getProfile(profileId: string): Promise<Profile | null> {
     p.permissions ??= {};
     p.history ??= [];
     p.downloads ??= [];
+    p.files ??= [];
     return p;
   } catch {
     return null;
@@ -304,6 +333,7 @@ export function publicProfile(p: Profile) {
     storageOrigins: Object.keys(p.storage).sort(),
     historyCount: p.history.length,
     downloadCount: p.downloads.length,
+    fileCount: p.files.length,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
     version: p.version,
@@ -404,6 +434,32 @@ export async function getDownloadBytes(profileId: string, downloadId: string): P
   return raw ? Buffer.from(raw, 'base64') : null;
 }
 
+// ─── Upload vault (phase 3) ──────────────────────────────────────────────────
+
+const MAX_VAULT_FILES = 50;
+const vaultKey = (profileId: string, fileId: string) =>
+  `hollow:v2:file:${profileId}:${fileId}`;
+
+/** Store an uploaded vault file. Bytes by reference, metadata on profile. */
+export async function recordVaultFile(
+  profile: Profile,
+  record: VaultFileRecord,
+  bytes: Buffer,
+): Promise<VaultFileRecord> {
+  await storeSet(vaultKey(profile.profileId, record.id), bytes.toString('base64'), PROFILE_TTL);
+  profile.files.push(record);
+  if (profile.files.length > MAX_VAULT_FILES) {
+    profile.files = profile.files.slice(-MAX_VAULT_FILES);
+  }
+  await saveProfile(profile);
+  return record;
+}
+
+export async function getVaultFileBytes(profileId: string, fileId: string): Promise<Buffer | null> {
+  const raw = await storeGet(vaultKey(profileId, fileId));
+  return raw ? Buffer.from(raw, 'base64') : null;
+}
+
 // ─── Tabs ────────────────────────────────────────────────────────────────────
 
 export function sanitizeCapabilities(input: unknown): TabCapabilities {
@@ -419,13 +475,17 @@ export function sanitizeCapabilities(input: unknown): TabCapabilities {
 
 export async function createTab(
   profileId: string,
-  opts?: { url?: string; capabilities?: unknown },
+  opts?: { url?: string; capabilities?: unknown; openerTabId?: string },
 ): Promise<Tab> {
   const now = Date.now();
   const tabId = randomUUID();
   const tab: Tab = {
     tabId,
     profileId,
+    ...(opts?.openerTabId ? { openerTabId: opts.openerTabId } : {}),
+    fileSelections: {},
+    liveConnections: [],
+    uploadSessions: [],
     sessionId: tabId,
     status: 'live',
     capabilities: sanitizeCapabilities(opts?.capabilities),
@@ -453,6 +513,10 @@ export async function getTab(tabId: string): Promise<Tab | null> {
     tab.formValues ??= {};
     tab.chosenIds ??= [];
     tab.events ??= [];
+    tab.fileSelections ??= {};
+    tab.liveConnections ??= [];
+    tab.uploadSessions ??= [];
+    tab.capabilities = { ...DEFAULT_CAPABILITIES, ...tab.capabilities };
     return tab;
   } catch {
     return null;
@@ -502,6 +566,11 @@ export function publicTab(t: Tab) {
     canGoBack: t.stackIndex > 0,
     canGoForward: t.stackIndex >= 0 && t.stackIndex < t.stack.length - 1,
     formValues: t.formValues,
+    openerTabId: t.openerTabId ?? null,
+    fileSelections: t.fileSelections ?? {},
+    liveConnections: t.liveConnections ?? [],
+    scrollState: t.scrollState ?? null,
+    uploadSessions: t.uploadSessions ?? [],
     chosenIds: t.chosenIds,
     stateVersion: t.stateVersion,
     events: t.events,
@@ -523,6 +592,8 @@ export function capabilityForAction(actionType: string): keyof TabCapabilities |
     case 'fill': return 'fill';
     case 'click': case 'select': case 'scroll': case 'hover': return 'submit';
     case 'download': return 'download';
+    case 'set-file': case 'upload': case 'drop-file': return 'upload';
+    case 'submit': return 'submit';
     case 'script': case 'evaluate': return 'script';
     default: return null;
   }

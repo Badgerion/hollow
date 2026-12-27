@@ -304,3 +304,96 @@ export async function fetchUrl(url: string, jar: StoredCookie[] = [], settings?:
   const result = await fetchWithCookies(url, jarAfterGotFailure, nativeHop({ ...CHROME_HEADERS, ...settingsHeaders(settings) }), false);
   return validateAndRetry(result, url);
 }
+
+// ─── Native form submission transport (phase 3) ─────────────────────────────
+
+export interface FormFetchResult {
+  html: string;
+  finalUrl: string;
+  statusCode: number;
+  cookies: StoredCookie[];
+}
+
+/**
+ * Submit a native form request and follow redirects browser-style:
+ * 303 always becomes GET; 301/302 turn POST into GET (historic browser
+ * behavior servers depend on); 307/308 preserve method and body.
+ * SSRF guard and cookie capture run on every hop. No WAF retry: a
+ * form POST is not idempotent and must never be replayed blindly.
+ */
+export async function fetchFormSubmission(
+  startUrl: string,
+  method: 'GET' | 'POST',
+  body: Buffer | undefined,
+  contentType: string | undefined,
+  jar: StoredCookie[] = [],
+  settings?: ExecutionSettings,
+  referer?: string,
+): Promise<FormFetchResult> {
+  let cookies = sanitizeJar(jar);
+  let currentUrl = startUrl;
+  let currentMethod = method;
+  let currentBody = body;
+  let currentContentType = contentType;
+  const deadline = Date.now() + FETCH_DEADLINE_MS;
+
+  for (let redirects = 0; ; redirects++) {
+    await assertFetchableUrl(currentUrl);
+    const cookieHeader = cookieHeaderForUrl(cookies, currentUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1, deadline - Date.now()));
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        method: currentMethod,
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          ...CHROME_HEADERS,
+          ...settingsHeaders(settings),
+          ...(currentContentType ? { 'Content-Type': currentContentType } : {}),
+          ...(referer ? { Referer: referer } : {}),
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+        ...(currentMethod === 'POST' && currentBody ? { body: new Uint8Array(currentBody) } : {}),
+      });
+    } catch {
+      throw new NetworkFetchError('fetch_failed', undefined, 'Form submission fetch failed', cookies);
+    } finally {
+      clearTimeout(timer);
+    }
+    const setCookies =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : [res.headers.get('set-cookie')].filter((v): v is string => !!v);
+    cookies = captureSetCookies(cookies, setCookies, currentUrl);
+
+    if (REDIRECT_STATUSES.has(res.status) && res.headers.get('location')) {
+      if (redirects >= MAX_REDIRECTS) {
+        throw new NetworkFetchError('fetch_failed', res.status, 'Too many redirects', cookies);
+      }
+      let next: string;
+      try {
+        next = new URL(res.headers.get('location')!, currentUrl).toString();
+      } catch {
+        throw new NetworkFetchError('fetch_failed', res.status, 'Invalid redirect location', cookies);
+      }
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
+        currentMethod = 'GET';
+        currentBody = undefined;
+        currentContentType = undefined;
+      }
+      currentUrl = next;
+      continue;
+    }
+
+    const html = await res.text();
+    // 4xx form responses are usually the form re-rendered with server
+    // validation errors: return the page so the agent can read them,
+    // instead of collapsing to a transport error. 5xx stays an error.
+    if (res.status >= 500) {
+      throw new NetworkFetchError('fetch_failed', res.status, `Site returned HTTP ${res.status}`, cookies);
+    }
+    return { html, finalUrl: currentUrl, statusCode: res.status, cookies };
+  }
+}

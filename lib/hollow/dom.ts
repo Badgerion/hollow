@@ -8,13 +8,15 @@
 import { Window } from 'happy-dom';
 import { createVitalityMonitor, type VitalityMonitor } from './vitality';
 import { applyGPUPresenceLayer } from './gpu-presence';
-import { documentCookieStrings } from './cookies';
-import { installSubresourceGuard } from './ssrf';
+import { documentCookieStrings, cookieHeaderForUrl, sanitizeJar } from './cookies';
+import { installSubresourceGuard, urlBlockReason } from './ssrf';
+import { classifyUploadRoute, extractUploadSessionId } from './uploads';
 
 // Page scripts fetch subresources through raw http/https; guard that
 // path against private targets before any window exists.
 installSubresourceGuard();
-import type { StoredCookie, ExecutionSettings, StorageSnapshot } from './types';
+import type { StoredCookie, ExecutionSettings, StorageSnapshot, PopupRecord, LiveConnectionRecord, NetworkRequestRecord } from './types';
+import { randomUUID } from 'crypto';
 import { injectStorage } from './storage';
 import { serializeDocument, restoreSerializedState } from './serialize';
 
@@ -28,6 +30,14 @@ export interface DOMResult {
   /** Actionable elements present in the server-rendered HTML, before JS. */
   ssrActionable: number;
   /** True when external script/stylesheet files were allowed to load. */
+  /** Pop-ups opened by page scripts during execution (phase 3). */
+  popups: PopupRecord[];
+  /** WebSocket/EventSource attempts recorded, not held (keeper tier holds). */
+  liveConnections: LiveConnectionRecord[];
+  /** Page fetch/XHR requests recorded by the network engine (phase 3). */
+  networkRequests: NetworkRequestRecord[];
+  /** File inputs whose chooser was triggered (dynamic uploaders). */
+  fileChoosers: { accept?: string; multiple: boolean; element: unknown }[];
   externalResourcesLoaded: boolean;
   /** True when the page had external stylesheet links that were not loaded. */
   skippedExternalCss: boolean;
@@ -261,6 +271,292 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     } catch { /* a rejected settings patch must not break the pipeline */ }
   }
 
+
+  // ── Pop-ups and live connections (phase 3) ─────────────────────────────
+  // window.open must not spawn a real Happy DOM browser window that
+  // loads behind the agent's back. Record the pop-up; v2 turns it into
+  // a tab in the same profile with an opener relationship. The fake
+  // window returned keeps page scripts that check `closed` or call
+  // focus()/close() from crashing.
+  const popups: PopupRecord[] = [];
+  const liveConnections: LiveConnectionRecord[] = [];
+  try {
+    win.open = (openUrl?: string, name?: string) => {
+      let resolved = 'about:blank';
+      try { resolved = new URL(openUrl || 'about:blank', url).toString(); } catch { /* keep blank */ }
+      popups.push({ url: resolved, name: name || undefined, via: 'window.open' });
+      const fake: Record<string, unknown> = {
+        closed: false,
+        name: name ?? '',
+        location: { href: resolved, assign: () => undefined, replace: () => undefined },
+        document: { write: () => undefined, close: () => undefined },
+        focus: () => undefined,
+        blur: () => undefined,
+        close: () => { fake.closed = true; },
+        postMessage: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      return fake;
+    };
+  } catch { /* interception is best effort, never break the pipeline */ }
+  // Happy DOM has no WebSocket/EventSource: page scripts that open a
+  // live wire currently throw and can abort bundle execution. Install
+  // recording stubs so the attempt is registered for the tab's live
+  // connection registry instead. The stub never connects: page
+  // execution is ephemeral, the keeper tier holds real wires for tabs
+  // that register a connection explicitly.
+  try {
+    if (!win.WebSocket) {
+      win.WebSocket = class HollowWebSocketStub {
+        static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+        readyState = 0;
+        url: string;
+        protocol = '';
+        onopen: unknown = null; onmessage: unknown = null;
+        onerror: unknown = null; onclose: unknown = null;
+        private listeners = new Map<string, Set<(ev: unknown) => void>>();
+        constructor(wsUrl: string, protocols?: string | string[]) {
+          this.url = String(wsUrl);
+          liveConnections.push({
+            id: randomUUID(), kind: 'websocket', url: this.url,
+            protocols: protocols ? (Array.isArray(protocols) ? protocols : [protocols]) : undefined,
+            status: 'observed', createdAt: Date.now(), updatedAt: Date.now(),
+          });
+        }
+        send(): void { /* queued intent dies with page execution; keeper replays subscriptions */ }
+        close(): void { this.readyState = 3; }
+        addEventListener(type: string, fn: (ev: unknown) => void): void {
+          if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+          this.listeners.get(type)!.add(fn);
+        }
+        removeEventListener(type: string, fn: (ev: unknown) => void): void {
+          this.listeners.get(type)?.delete(fn);
+        }
+      };
+    }
+    if (!win.EventSource) {
+      win.EventSource = class HollowEventSourceStub {
+        static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
+        readyState = 0;
+        url: string;
+        withCredentials = false;
+        onopen: unknown = null; onmessage: unknown = null; onerror: unknown = null;
+        constructor(esUrl: string) {
+          this.url = String(esUrl);
+          liveConnections.push({
+            id: randomUUID(), kind: 'eventsource', url: this.url,
+            status: 'observed', createdAt: Date.now(), updatedAt: Date.now(),
+          });
+        }
+        close(): void { this.readyState = 2; }
+        addEventListener(): void { /* recorded only */ }
+        removeEventListener(): void { /* recorded only */ }
+      };
+    }
+  } catch { /* stubs are best effort */ }
+
+
+  // ── Network engine interception + file chooser (phase 3 uploads) ──────
+  // Page JS uploads through fetch FormData, XHR, presigned PUT, and
+  // chunked Blob.slice requests. Wrap fetch and XHR so every request
+  // is SSRF-guarded, carries the session jar, and is recorded with
+  // route classification and upload session ID for outcome
+  // verification. Delegation is to Happy DOM's own fetch/XHR so page
+  // semantics (CORS, FormData encoding) stay browser-like.
+  const networkRequests: NetworkRequestRecord[] = [];
+  const fileChoosers: { accept?: string; multiple: boolean; element: unknown }[] = [];
+  try {
+    const jar = sanitizeJar(options.cookies);
+    const describeBody = (body: unknown): { bytes: number; fileNames: string[]; contentType?: string } => {
+      const fileNames: string[] = [];
+      let bytes = 0;
+      let contentType: string | undefined;
+      try {
+        if (body && typeof body === 'object') {
+          const b = body as { entries?: () => Iterable<[string, unknown]>; size?: number; name?: string; type?: string };
+          if (typeof b.entries === 'function') {
+            contentType = 'multipart/form-data';
+            for (const [, v] of b.entries()) {
+              const part = v as { name?: string; size?: number };
+              if (part && typeof part === 'object' && typeof part.size === 'number') {
+                bytes += part.size;
+                if (part.name) fileNames.push(part.name);
+              } else if (typeof v === 'string') bytes += v.length;
+            }
+          } else if (typeof b.size === 'number') {
+            bytes = b.size;
+            contentType = b.type;
+            if (b.name) fileNames.push(b.name);
+          }
+        } else if (typeof body === 'string') bytes = body.length;
+      } catch { /* body description is best effort */ }
+      return { bytes, fileNames, contentType };
+    };
+    const headersToRecord = (headers: unknown): Record<string, string> => {
+      const out: Record<string, string> = {};
+      try {
+        if (!headers) return out;
+        if (typeof (headers as { forEach?: unknown }).forEach === 'function') {
+          (headers as { forEach: (fn: (v: string, k: string) => void) => void })
+            .forEach((v, k) => { out[k] = v; });
+        } else if (Array.isArray(headers)) {
+          for (const pair of headers as [string, string][]) out[pair[0]] = pair[1];
+        } else if (typeof headers === 'object') {
+          for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+            if (typeof v === 'string') out[k] = v;
+          }
+        }
+      } catch { /* best effort */ }
+      return out;
+    };
+
+    const originalFetch = win.fetch?.bind(win);
+    if (originalFetch) {
+      win.fetch = async (input: unknown, init?: Record<string, unknown>) => {
+        const req = input as { url?: string; method?: string; headers?: unknown; body?: unknown };
+        const rawUrl = typeof input === 'string' ? input : req.url ?? '';
+        let absolute = rawUrl;
+        try { absolute = new URL(rawUrl, url).toString(); } catch { /* keep raw */ }
+        const method = String(init?.method ?? req.method ?? 'GET').toUpperCase();
+        const headers = headersToRecord(init?.headers ?? req.headers);
+        const bodyInfo = describeBody(init?.body ?? req.body);
+        const contentType = headers['content-type'] ?? headers['Content-Type'] ?? bodyInfo.contentType;
+        const record: NetworkRequestRecord = {
+          method, url: absolute, via: 'fetch',
+          route: classifyUploadRoute(method, absolute, contentType, headers, bodyInfo.fileNames.length > 0),
+          bytesSent: bodyInfo.bytes || undefined,
+          fileNames: bodyInfo.fileNames.length ? bodyInfo.fileNames : undefined,
+          uploadSessionId: extractUploadSessionId(absolute, headers),
+          at: Date.now(),
+        };
+        networkRequests.push(record);
+        const block = await urlBlockReason(absolute);
+        if (block) {
+          record.error = block === 'Invalid URL' ? block : 'URL not allowed';
+          throw new TypeError(record.error);
+        }
+        const cookieHeader = cookieHeaderForUrl(jar, absolute);
+        const nextInit = { ...(init ?? {}) } as Record<string, unknown>;
+        if (cookieHeader) {
+          const existing = headersToRecord(nextInit.headers);
+          if (!Object.keys(existing).some(k => k.toLowerCase() === 'cookie')) {
+            nextInit.headers = { ...existing, Cookie: cookieHeader };
+          }
+        }
+        try {
+          const response = await originalFetch(input as never, nextInit as never);
+          record.status = response.status;
+          record.ok = response.status >= 200 && response.status < 300;
+          try {
+            // Happy DOM clone() shares the body stream: reading a
+            // clone starves page JS. Buffer once and hand the page a
+            // reconstructed response with the same bytes.
+            const buffer = await response.arrayBuffer();
+            const preview = new TextDecoder().decode(buffer.slice(0, 500));
+            record.responsePreview = preview;
+            record.uploadSessionId ??= extractUploadSessionId(absolute, headers, preview);
+            const ResponseCtor = win.Response as unknown as typeof Response;
+            return new ResponseCtor(buffer, {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers as never,
+            });
+          } catch { return response; }
+        } catch (err) {
+          record.error = err instanceof Error ? err.message : 'Fetch failed';
+          throw err;
+        }
+      };
+    }
+
+    const OriginalXHR = win.XMLHttpRequest;
+    if (OriginalXHR) {
+      win.XMLHttpRequest = class HollowXHR extends OriginalXHR {
+        private hollowMethod = 'GET';
+        private hollowUrl = '';
+        private hollowHeaders: Record<string, string> = {};
+        private hollowRecord: NetworkRequestRecord | null = null;
+        open(method: string, xhrUrl: string, ...rest: unknown[]): void {
+          this.hollowMethod = String(method).toUpperCase();
+          try { this.hollowUrl = new URL(xhrUrl, url).toString(); }
+          catch { this.hollowUrl = String(xhrUrl); }
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (super.open as any)(method, xhrUrl, ...rest);
+        }
+        setRequestHeader(name: string, value: string): void {
+          this.hollowHeaders[name] = value;
+          super.setRequestHeader(name, value);
+        }
+        send(body?: unknown): void {
+          const bodyInfo = describeBody(body);
+          const contentType = this.hollowHeaders['Content-Type'] ??
+            this.hollowHeaders['content-type'] ?? bodyInfo.contentType;
+          const record: NetworkRequestRecord = {
+            method: this.hollowMethod, url: this.hollowUrl, via: 'xhr',
+            route: classifyUploadRoute(this.hollowMethod, this.hollowUrl, contentType,
+              this.hollowHeaders, bodyInfo.fileNames.length > 0),
+            bytesSent: bodyInfo.bytes || undefined,
+            fileNames: bodyInfo.fileNames.length ? bodyInfo.fileNames : undefined,
+            uploadSessionId: extractUploadSessionId(this.hollowUrl, this.hollowHeaders),
+            at: Date.now(),
+          };
+          this.hollowRecord = record;
+          networkRequests.push(record);
+          const finish = () => {
+            record.status = this.status || undefined;
+            record.ok = this.status >= 200 && this.status < 300;
+            try {
+              const text = typeof this.responseText === 'string' ? this.responseText : '';
+              if (text) {
+                record.responsePreview = text.slice(0, 500);
+                record.uploadSessionId ??=
+                  extractUploadSessionId(this.hollowUrl, this.hollowHeaders, text);
+              }
+            } catch { /* best effort */ }
+          };
+          this.addEventListener('load', finish);
+          this.addEventListener('error', () => {
+            record.error = record.error ?? 'XHR network error';
+            finish();
+          });
+          void (async () => {
+            const block = await urlBlockReason(this.hollowUrl);
+            if (block) {
+              record.error = block === 'Invalid URL' ? block : 'URL not allowed';
+              try { this.abort(); } catch { /* ignore */ }
+              return;
+            }
+            const cookieHeader = cookieHeaderForUrl(jar, this.hollowUrl);
+            if (cookieHeader &&
+                !Object.keys(this.hollowHeaders).some(k => k.toLowerCase() === 'cookie')) {
+              try { super.setRequestHeader('Cookie', cookieHeader); } catch { /* headers may be locked */ }
+            }
+            super.send(body as never);
+          })();
+        }
+      };
+    }
+
+    // Dynamic file chooser: custom buttons create a hidden input and
+    // click it. Record the chooser so the upload action can attach
+    // the vault file to exactly that input.
+    const InputCtor = win.HTMLInputElement;
+    if (InputCtor?.prototype?.click) {
+      const originalClick = InputCtor.prototype.click;
+      InputCtor.prototype.click = function (this: { type?: string; accept?: string; multiple?: boolean }) {
+        if ((this.type ?? '').toLowerCase() === 'file') {
+          fileChoosers.push({
+            accept: this.accept || undefined,
+            multiple: this.multiple === true,
+            element: this,
+          });
+        }
+        return originalClick.call(this);
+      };
+    }
+  } catch { /* interception is best effort, never break the pipeline */ }
+
   // Inject origin storage before document.write (level C restore).
   if (options.storage) {
     injectStorage(window, options.storage);
@@ -346,6 +642,10 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     jsExecutionTimedOut,
     reactDetected,
     ssrActionable,
+    popups,
+    liveConnections,
+    networkRequests,
+    fileChoosers,
     externalResourcesLoaded: loadExternal,
     skippedExternalCss,
     timings: { parseMs, jsWaitMs },

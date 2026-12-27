@@ -295,7 +295,7 @@ returned in API responses. `GET /api/search` accepts an optional
 
 `stateId` is the Hydra inlet — an optional hook for injecting cookies, auth tokens, and localStorage before the pipeline runs. Hydrated cookies merge into the session jar before the fetch, and the updated jar is dehydrated back after it.
 
-### V2 browser layer: profiles and tabs (rebuild phases 1 and 2)
+### V2 browser layer: profiles and tabs (rebuild phases 1 to 3)
 
 Hollow is being rebuilt to be structured like a real browser: Profile
 over Tab over ephemeral page execution. V2 is additive. Every v1
@@ -353,15 +353,68 @@ Chrome share one cookie jar.
 - **GET /api/v2/tabs/:tabId/history** and **/events**: per-tab history
   and event log.
 
-Tab status follows the connection-blip lifecycle, `live -> blipping ->
-reconciling -> live`, treating a dropped live connection like a Wi-Fi
-disconnect rather than a failure. The state machine and event log ship
-now, driven explicitly via PATCH. Phase 3 is the keeper tier: a
-lightweight always-on relay that holds WebSocket/SSE wires only for
-tabs that need them, detects drops, freezes intent, reconnects with
-resume data (last event ID, subscriptions), re-perceives to reconcile,
-and reports one recovered event. Perceive/act stays serverless; the
-keeper holds wires, not browsers.
+Phase 3 adds the rest of the browser surface:
+
+- **Scroll and hover are real.** `scroll` moves window or element
+  offsets, fires scroll events, and persists offsets in the session
+  checkpoint; perceive reports `scrollState`. `hover` dispatches
+  mouseover/mouseenter/mousemove so menus and tooltips trigger.
+  Unknown or malformed actions return an explicit 400, never silent
+  success.
+- **Pop-ups become tabs.** `window.open` and `target=_blank` clicks
+  spawn a new tab in the same profile with `openerTabId` recorded and
+  a `tab-opened` event on both tabs; the opener does not navigate.
+  Act responses carry `openedTabs`, and the agent perceives and acts
+  in the pop-up tab (OAuth-style flows work end to end).
+- **Native form submission.** Submit-button clicks and
+  `{ type: "submit", elementId }` gather successful controls and run
+  the browser form algorithm: GET query, POST urlencoded, multipart,
+  or text/plain, redirect following with cookie capture on every hop
+  (303 and 301/302 POST become GET, 307/308 preserve), client
+  validation blocking with `validationErrors`, and server validation
+  extracted from the re-rendered page. Page JS that calls
+  `preventDefault` keeps control, as in a browser.
+- **Upload file manager.** `POST /api/v2/profiles/:profileId/files`
+  (multipart `file` field, or JSON `filename`/`contentType`/
+  `dataBase64`) stores a file in the profile vault with quarantine
+  type checks and a 10MB cap; bytes are never logged or listed. With
+  the `upload` tab capability granted, `{ type: "upload", elementId?,
+  fileId }` resolves the authorized vault reference, runs a policy
+  check (capability, accept attribute, size), constructs a real
+  `File`, and branches by mechanism: native file input, dynamic
+  chooser interception for custom buttons that create hidden inputs,
+  or, with `{ type: "drop-file", elementId, fileId }`, drag-and-drop
+  events carrying a `DataTransfer`. Page JS uploads through fetch
+  `FormData`, XHR, presigned PUT, and chunked `Blob.slice` requests
+  are intercepted by the network engine: SSRF-guarded, cookie jar
+  applied, route classified (multipart / presigned-put / chunked),
+  upload session ID captured and checkpointed in tab state for
+  resumable flows. Every act ends with terminal verification:
+  `uploadOutcome` reports `verified` with the server acceptance
+  signal, `submitted` when the file reached page state only, or a
+  structured failure exit (`unauthorized-reference`, `policy-denied`,
+  `no-mechanism`, `server-reject`, `verification-fail`) naming the
+  flowchart node where it stopped. No mechanism found is a
+  first-class outcome, not a silent no-op.
+- **Download retrieval.** `GET
+  /api/v2/profiles/:profileId/downloads/:downloadId` returns captured
+  bytes to the owning profile only (cross-profile is 404), with safe
+  content type, attachment disposition, `nosniff`, and no-store.
+- **Keeper tier for live connections.** Tabs carry a live-connection
+  registry: page WebSocket/EventSource attempts are recorded (the
+  page execution itself never holds a wire), and
+  `POST /api/v2/tabs/:tabId/connections` registers a wire with the
+  keeper, which holds a real WebSocket client, tracks last event ID
+  and subscriptions, detects drops, drives the tab through
+  `live -> blipping -> reconciling -> live`, and reconnects with a
+  resume payload. `GET` lists the registry with `heldByKeeper`;
+  `DELETE .../connections/:connectionId` disconnects and keeps the
+  resume record. Honest deployment limit: on serverless hosting the
+  keeper holds wires only while the instance stays warm; the
+  registry and resume data persist on the tab, and re-registering
+  reconnects. A long-lived process (self-hosted) holds wires
+  indefinitely. Perceive/act stays serverless; the keeper holds
+  wires, not browsers.
 
 Migration: nothing to migrate. V1 sessions keep working as ephemeral
 default-profile tabs. New integrations should create a profile, open

@@ -89,7 +89,7 @@ export function syncLiveStateToAttributes(document: unknown): void {
     el.removeAttribute?.('data-hollow-focus');
   }
   try {
-    const scrolled = doc.querySelectorAll('body, body *');
+    const scrolled = doc.querySelectorAll('html, body, body *');
     let marked = 0;
     for (const node of scrolled) {
       if (marked >= 50) break;

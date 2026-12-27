@@ -21,11 +21,14 @@ import {
   type Profile, type Tab, type DownloadRecord, assertCapability,
   capabilityForAction, recordNavigation, appendHistory, saveTab,
   syncJarIntoProfile, getStoragePartition, applyStorageHarvest,
-  recordDownload, CapabilityDeniedError,
+  recordDownload, CapabilityDeniedError, createTab, publicTab,
+  getVaultFileBytes,
 } from './browser';
 import type {
-  ActAction, HollowPerceiveResult, StorageHarvest, StorageSnapshot,
+  ActAction, HollowPerceiveResult, LiveConnectionRecord, PopupRecord,
+  StorageHarvest, StorageSnapshot,
 } from './types';
+import type { VaultFile } from './act';
 
 function titleFromHtml(html: string | undefined): string | undefined {
   if (!html) return undefined;
@@ -66,11 +69,88 @@ async function afterAction(
   await saveTab(tab);
 }
 
+
+/**
+ * Pop-ups become tabs (phase 3): same profile, opener recorded,
+ * capabilities inherited, tab-opened event on both tabs. The agent
+ * perceives and acts in the pop-up tab like any other, which is how
+ * OAuth and checkout windows become workable instead of silent.
+ */
+async function spawnPopupTabs(
+  profile: Profile, opener: Tab, popups: PopupRecord[] | undefined,
+): Promise<ReturnType<typeof publicTab>[]> {
+  if (!popups?.length) return [];
+  const opened: ReturnType<typeof publicTab>[] = [];
+  const seen = new Set<string>();
+  for (const popup of popups) {
+    if (!popup.url || popup.url === 'about:blank' || seen.has(popup.url)) continue;
+    seen.add(popup.url);
+    const child = await createTab(profile.profileId, {
+      url: popup.url,
+      capabilities: opener.capabilities,
+      openerTabId: opener.tabId,
+    });
+    child.events.push({
+      type: 'tab-opened',
+      detail: `opened by tab ${opener.tabId} via ${popup.via}: ${popup.url}`,
+      at: Date.now(),
+    });
+    await saveTab(child);
+    opener.events.push({
+      type: 'tab-opened',
+      detail: `opened tab ${child.tabId} via ${popup.via}: ${popup.url}`,
+      at: Date.now(),
+    });
+    opened.push(publicTab(child));
+  }
+  if (opened.length) await saveTab(opener);
+  return opened;
+}
+
+/** Register page-observed live connections on the tab (dedupe by URL). */
+function registerObservedConnections(tab: Tab, observed: LiveConnectionRecord[] | undefined): void {
+  if (!observed?.length) return;
+  tab.liveConnections ??= [];
+  for (const conn of observed) {
+    if (tab.liveConnections.some(c => c.url === conn.url && c.kind === conn.kind)) continue;
+    tab.liveConnections.push(conn);
+    tab.events.push({
+      type: 'connection',
+      detail: `observed ${conn.kind} ${conn.url} (register via POST connections to hold the wire)`,
+      at: Date.now(),
+    });
+  }
+  if (tab.liveConnections.length > 50) {
+    tab.liveConnections = tab.liveConnections.slice(-50);
+  }
+}
+
+/** Resolve vault files for set-file actions and prior selections. */
+async function resolveVaultFiles(
+  profile: Profile, tab: Tab, actions: TabAction[],
+): Promise<Record<string, VaultFile>> {
+  const wanted = new Set<string>();
+  for (const action of actions) {
+    if (['set-file', 'upload', 'drop-file'].includes(action.type) && action.fileId) wanted.add(action.fileId);
+  }
+  for (const fileId of Object.values(tab.fileSelections ?? {})) wanted.add(fileId);
+  const files: Record<string, VaultFile> = {};
+  for (const fileId of wanted) {
+    const record = profile.files.find(f => f.id === fileId);
+    if (!record) continue;
+    const bytes = await getVaultFileBytes(profile.profileId, fileId);
+    if (bytes) {
+      files[fileId] = { filename: record.filename, contentType: record.contentType, bytes };
+    }
+  }
+  return files;
+}
+
 export async function tabPerceive(
   profile: Profile,
   tab: Tab,
   opts: { url?: string; expectedVersion?: number; includeDomDelta?: boolean },
-): Promise<HollowPerceiveResult> {
+): Promise<HollowPerceiveResult & { openedTabs?: ReturnType<typeof publicTab>[] }> {
   const url = opts.url ?? tab.currentUrl ?? undefined;
   if (!url) {
     throw Object.assign(new Error('Tab has no current URL. Pass `url` to navigate.'), { status: 400 });
@@ -86,8 +166,14 @@ export async function tabPerceive(
     storage: partitionFor(profile, url),
   });
   const { storage, ...rest } = result;
+  registerObservedConnections(tab, result.liveConnections);
+  if (result.scrollState) tab.scrollState = result.scrollState;
   await afterAction(profile, tab, url, result.stateVersion, 'navigate', storage ? [storage] : []);
-  return rest as HollowPerceiveResult;
+  const openedTabs = await spawnPopupTabs(profile, tab, result.popups);
+  return {
+    ...(rest as HollowPerceiveResult),
+    ...(openedTabs.length ? { openedTabs } : {}),
+  };
 }
 
 export interface TabActOutcome {
@@ -97,6 +183,7 @@ export interface TabActOutcome {
 
 type TabAction = Omit<ActAction, 'type'> & {
   type: string;
+  fileId?: string;
   /** Sequence only: reselect the tab's last chosen element ID. */
   useChosenId?: boolean;
 };
@@ -108,6 +195,15 @@ function recordActionState(tab: Tab, actions: TabAction[], metas: ActMeta[]): vo
       if (meta?.inputType !== 'password') {
         tab.formValues[String(action.elementId)] = { value: action.value, at: Date.now() };
       }
+    }
+    if ((action.type === 'set-file' || action.type === 'upload') && action.elementId !== undefined && action.fileId) {
+      tab.fileSelections ??= {};
+      tab.fileSelections[String(action.elementId)] = action.fileId;
+      tab.events.push({
+        type: 'upload',
+        detail: `vault file ${action.fileId} attached to element #${action.elementId}`,
+        at: Date.now(),
+      });
     }
     if ((action.type === 'click' || action.type === 'select') && action.elementId !== undefined) {
       tab.chosenIds.push({
@@ -209,6 +305,50 @@ async function resolveElementHref(tab: Tab, elementId: number): Promise<string |
   }
 }
 
+function unauthorizedFileOutcome(profile: Profile, action: TabAction): TabActOutcome | null {
+  if (!['set-file', 'upload', 'drop-file'].includes(action.type)) return null;
+  if (action.fileId && profile.files.some(f => f.id === action.fileId)) return null;
+  return {
+    status: 404,
+    payload: {
+      error: `Vault file ${action.fileId} is not an authorized reference in this profile.`,
+      code: 'unauthorized-reference',
+      uploadOutcome: {
+        status: 'failed', mechanism: 'unknown', fileId: action.fileId,
+        verification: { signal: 'none', detail: 'Reference resolution failed.' },
+        failure: {
+          code: 'unauthorized-reference', node: 'resolve',
+          message: 'File reference does not belong to this profile vault.',
+        },
+      },
+    },
+  };
+}
+
+function checkpointUploadSessions(tab: Tab, payload: Record<string, unknown>): void {
+  const outcome = payload.uploadOutcome as {
+    status?: string; mechanism?: string; fileId?: string;
+    network?: { route?: string; uploadSessionId?: string; bytesSent?: number; requests?: unknown[] };
+  } | undefined;
+  if (!outcome?.network?.uploadSessionId) return;
+  tab.uploadSessions ??= [];
+  const id = outcome.network.uploadSessionId;
+  const existing = tab.uploadSessions.find(u => u.id === id);
+  const record = {
+    id,
+    fileId: outcome.fileId,
+    mechanism: outcome.mechanism ?? 'unknown',
+    route: outcome.network.route ?? 'other',
+    status: outcome.status ?? 'submitted',
+    bytesSent: outcome.network.bytesSent ?? 0,
+    requests: outcome.network.requests?.length ?? 0,
+    updatedAt: Date.now(),
+  };
+  if (existing) Object.assign(existing, record);
+  else tab.uploadSessions.push(record);
+  if (tab.uploadSessions.length > 20) tab.uploadSessions = tab.uploadSessions.slice(-20);
+}
+
 export async function tabAct(
   profile: Profile,
   tab: Tab,
@@ -216,6 +356,8 @@ export async function tabAct(
   expectedVersion?: number,
 ): Promise<TabActOutcome> {
   await assertTabCapability(profile, tab, action.type);
+  const unauthorized = unauthorizedFileOutcome(profile, action);
+  if (unauthorized) return unauthorized;
 
   if (action.type === 'back' || action.type === 'forward') {
     const nextIndex = tab.stackIndex + (action.type === 'back' ? -1 : 1);
@@ -261,10 +403,21 @@ export async function tabAct(
     settings: profile.settings,
     storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
     storageForUrl: (url) => partitionFor(profile, url),
+    files: await resolveVaultFiles(profile, tab, [action]),
+    fileSelections: tab.fileSelections,
   });
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
 
   recordActionState(tab, [action], outcome.metas ?? [outcome.meta]);
+  registerObservedConnections(tab, outcome.meta.liveConnections);
+  if (outcome.meta.scrollState) tab.scrollState = outcome.meta.scrollState;
+  if (outcome.meta.formSubmission) {
+    tab.events.push({
+      type: 'form-submit',
+      detail: `${outcome.meta.formSubmission.method} ${outcome.meta.formSubmission.actionUrl} -> ${outcome.meta.formSubmission.statusCode} ${outcome.meta.formSubmission.finalUrl}`,
+      at: Date.now(),
+    });
+  }
   const stateVersion = typeof outcome.payload.stateVersion === 'number'
     ? outcome.payload.stateVersion
     : tab.stateVersion;
@@ -274,6 +427,18 @@ export async function tabAct(
   );
 
   const payload = { ...outcome.payload };
+  checkpointUploadSessions(tab, payload);
+  if (payload.uploadOutcome) {
+    const uo = payload.uploadOutcome as { status?: string; mechanism?: string };
+    tab.events.push({
+      type: 'upload',
+      detail: `${uo.mechanism ?? 'upload'} ${uo.status ?? ''}`.trim(),
+      at: Date.now(),
+    });
+    await saveTab(tab);
+  }
+  const openedTabs = await spawnPopupTabs(profile, tab, outcome.meta.popups);
+  if (openedTabs.length) payload.openedTabs = openedTabs;
   if (outcome.meta.downloadUrl) {
     if (tab.capabilities.download) {
       const captured = await captureDownload(profile, tab, outcome.meta.downloadUrl);
@@ -337,6 +502,8 @@ export async function tabActSequence(
 
   for (const action of actions) {
     await assertTabCapability(profile, tab, action.type);
+    const unauthorized = unauthorizedFileOutcome(profile, action);
+    if (unauthorized) return unauthorized;
   }
 
   const session = await loadSession(tab.sessionId);
@@ -349,11 +516,22 @@ export async function tabActSequence(
       settings: profile.settings,
       storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
       storageForUrl: (url) => partitionFor(profile, url),
+      files: await resolveVaultFiles(profile, tab, actions),
+      fileSelections: tab.fileSelections,
     },
   );
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
 
   recordActionState(tab, actions, outcome.metas ?? []);
+  registerObservedConnections(tab, outcome.meta.liveConnections);
+  if (outcome.meta.scrollState) tab.scrollState = outcome.meta.scrollState;
+  if (outcome.meta.formSubmission) {
+    tab.events.push({
+      type: 'form-submit',
+      detail: `${outcome.meta.formSubmission.method} ${outcome.meta.formSubmission.actionUrl} -> ${outcome.meta.formSubmission.statusCode} ${outcome.meta.formSubmission.finalUrl}`,
+      at: Date.now(),
+    });
+  }
   const stateVersion = typeof outcome.payload.stateVersion === 'number'
     ? outcome.payload.stateVersion
     : tab.stateVersion;
@@ -368,6 +546,9 @@ export async function tabActSequence(
   );
 
   const payload = { ...outcome.payload };
+  checkpointUploadSessions(tab, payload);
+  const openedTabs = await spawnPopupTabs(profile, tab, outcome.meta.popups);
+  if (openedTabs.length) payload.openedTabs = openedTabs;
   if (outcome.meta.downloadUrl) {
     if (tab.capabilities.download) {
       const captured = await captureDownload(profile, tab, outcome.meta.downloadUrl);

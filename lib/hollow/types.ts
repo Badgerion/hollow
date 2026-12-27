@@ -215,6 +215,38 @@ export interface SessionState {
 
 // ─── Pipeline Result ─────────────────────────────────────────────────────────
 
+export interface NetworkRequestRecord {
+  method: string;
+  url: string;
+  via: 'fetch' | 'xhr' | 'form';
+  route: 'multipart' | 'presigned-put' | 'chunked' | 'fetch' | 'xhr' | 'other';
+  status?: number;
+  ok?: boolean;
+  bytesSent?: number;
+  fileNames?: string[];
+  uploadSessionId?: string;
+  responsePreview?: string;
+  error?: string;
+  at: number;
+}
+
+export interface PopupRecord { url: string; name?: string; via: 'window.open' | 'target' | 'form-target'; }
+export interface LiveConnectionRecord {
+  id: string;
+  kind: 'websocket' | 'eventsource';
+  url: string;
+  protocols?: string[];
+  status: 'observed' | 'connecting' | 'live' | 'blipping' | 'reconciling' | 'closed' | 'failed';
+  lastEventId?: string;
+  subscriptions?: string[];
+  messageCount?: number;
+  lastMessageAt?: number;
+  lastMessages?: string[];
+  reconnectAttempts?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface HollowPerceiveResult {
   sessionId: string;
   gdgMap: string;
@@ -234,6 +266,13 @@ export interface HollowPerceiveResult {
    * the profile partition and strips it from API responses.
    */
   storage?: StorageHarvest;
+  /** Pop-ups the page opened during execution (phase 3). V2 spawns tabs. */
+  popups?: PopupRecord[];
+  /** Live connections the page attempted (phase 3 registry input). */
+  liveConnections?: LiveConnectionRecord[];
+  /** Window scroll offsets after execution, when non-zero or restored. */
+  scrollState?: { x: number; y: number };
+  networkRequests?: NetworkRequestRecord[];
   elementCount: number;
   actionableCount: number;
   tokenEstimate: number;
@@ -274,10 +313,17 @@ export interface PerceiveRequest {
 }
 
 export interface ActAction {
-  type: 'fill' | 'click' | 'navigate' | 'scroll' | 'select' | 'hover';
+  type: 'fill' | 'click' | 'navigate' | 'scroll' | 'select' | 'hover' | 'submit' | 'set-file' | 'upload' | 'drop-file';
   elementId?: number;
   value?: string;
   url?: string;
+  /** Scroll: absolute offsets, or deltas when x/y absent. */
+  x?: number;
+  y?: number;
+  deltaX?: number;
+  deltaY?: number;
+  /** set-file: profile vault file reference (v2). Bytes never travel here. */
+  fileId?: string;
 }
 
 export interface ActRequest {

@@ -28,6 +28,8 @@ const VIEWPORT_HEIGHT = parseInt(process.env.HOLLOW_VIEWPORT_HEIGHT ?? '800', 10
 // ─── Element tree builder ─────────────────────────────────────────────────────
 
 let nextId = 1;
+let leafTextLines = 0;
+const MAX_LEAF_TEXT_LINES = 60;
 
 export function buildElementTree(
   el: Element,
@@ -234,12 +236,28 @@ function renderContainer(el: ElementLayout, indent: string, lines: string[], str
   }
 }
 
+const LEAF_TEXT_TAGS = new Set([
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'td', 'th', 'label',
+  'span', 'div', 'output', 'figcaption', 'blockquote', 'dt', 'dd',
+]);
+
 function renderTree(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
   if (el.isActionable && el.id !== null) {
     renderElement(el, indent, lines, structureOnly);
-  } else {
-    renderContainer(el, indent, lines, structureOnly);
+    return;
   }
+  // Leaf text (headings, status lines, revealed menu text) was dropped:
+  // only actionable elements and container headers rendered. Outcome
+  // text an agent must verify ("Application received", "Approved")
+  // lives in exactly these leaves. Emit capped, so token cost stays
+  // bounded on text-heavy pages.
+  if (el.children.length === 0 && el.text && el.text.length >= 2 &&
+      LEAF_TEXT_TAGS.has(el.tag) && leafTextLines < MAX_LEAF_TEXT_LINES) {
+    leafTextLines++;
+    lines.push(`${indent}${el.tag} "${el.text}"`);
+    return;
+  }
+  renderContainer(el, indent, lines, structureOnly);
 }
 
 // ─── Fixed/sticky header detection ───────────────────────────────────────────
@@ -302,6 +320,7 @@ export function generateGDGSpatial(
 ): GDGSpatialOutput {
   // Reset ID counter per call
   nextId = 1;
+  leafTextLines = 0;
 
   const elements = new Map<number, ElementLayout>();
   const roots: ElementLayout[] = [];

@@ -708,7 +708,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   // ── Step 2: Happy DOM — parse HTML, execute JS ───────────────────────────────
   const domStart = Date.now();
-  const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, timings: domTimings } = await step('2-happy-dom', () =>
+  const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, popups, liveConnections, networkRequests, timings: domTimings } = await step('2-happy-dom', () =>
     buildDOM(html, finalUrl, { cookies: jar, storage: injectStorage, settings: req.settings })
   );
   // Cookies page scripts set via document.cookie join the jar.
@@ -825,6 +825,9 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         tokenEstimate: vdomResult.tokenEstimate,
         stateVersion: lastStateVersion,
         storage: storageResult(finalUrl, injectStorage),
+        ...(popups.length ? { popups } : {}),
+        ...(liveConnections.length ? { liveConnections } : {}),
+        ...(networkRequests.length ? { networkRequests } : {}),
         timings,
       };
     }
@@ -1023,6 +1026,8 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   timings.sessionDetail = await step('8-session-save', () => persistSession({ ...sessionState, timings }));
   timings.session = Date.now() - saveStart;
   timings.total = Date.now() - pipelineStart;
+  const scrollState = (window.scrollX || window.scrollY)
+    ? { x: window.scrollX || 0, y: window.scrollY || 0 } : undefined;
 
   window.happyDOM.close();
 
@@ -1085,6 +1090,10 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     tokenEstimate: gdg.tokenEstimate,
     stateVersion: lastStateVersion,
     storage: storageResult(finalUrl, injectStorage),
+    ...(popups.length ? { popups } : {}),
+    ...(liveConnections.length ? { liveConnections } : {}),
+    ...(networkRequests.length ? { networkRequests } : {}),
+    ...(scrollState ? { scrollState } : {}),
     timings,
   };
 }
