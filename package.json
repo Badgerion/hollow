@@ -17,7 +17,8 @@
     "test:ssrf": "tsx scripts/test-ssrf.ts",
     "test:session": "tsx scripts/test-session-version.ts",
     "test:browser": "tsx scripts/test-browser.ts",
-    "test:phase2": "tsx scripts/test-phase2.ts"
+    "test:phase2": "tsx scripts/test-phase2.ts",
+    "test:serialize": "tsx scripts/test-serialize.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

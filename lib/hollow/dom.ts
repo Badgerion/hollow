@@ -16,6 +16,7 @@ import { installSubresourceGuard } from './ssrf';
 installSubresourceGuard();
 import type { StoredCookie, ExecutionSettings, StorageSnapshot } from './types';
 import { injectStorage } from './storage';
+import { serializeDocument, restoreSerializedState } from './serialize';
 
 export interface DOMResult {
   window: Window;
@@ -269,6 +270,9 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   const parseStart = Date.now();
   window.document.write(html);
   window.document.close();
+  // Restore checkpoint overlay state (indeterminate, scroll, focus)
+  // that attributes cannot express. No-op on fresh fetched HTML.
+  restoreSerializedState(window.document);
   const parseMs = Date.now() - parseStart;
 
   // Wait for microtasks, timers, and pending scripts to settle, but stop
@@ -328,7 +332,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   }
   const jsWaitMs = Date.now() - waitStart;
 
-  const finalHtml = window.document.documentElement?.outerHTML ?? html;
+  const finalHtml = serializeDocument(window.document, html);
 
   // Detect whether React registered itself on the hook
   const hook = win.__REACT_DEVTOOLS_GLOBAL_HOOK__;

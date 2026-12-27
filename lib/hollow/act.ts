@@ -21,6 +21,7 @@ import type {
 } from './types';
 import { harvestDocumentCookies, sanitizeJar } from './cookies';
 import { harvestStorage } from './storage';
+import { serializeDocument } from './serialize';
 
 export interface ActMeta {
   actionType: string;
@@ -286,7 +287,7 @@ export async function performActSequence(
     if (actionMeta.downloadUrl) break;
   }
 
-  const mutatedHtml = document.documentElement?.outerHTML ?? session.html;
+  const mutatedHtml = serializeDocument(document, session.html);
   const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
   collectHarvest();
   const lastHarvest = harvests[harvests.length - 1];

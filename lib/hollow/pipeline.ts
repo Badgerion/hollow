@@ -21,6 +21,7 @@ import { fetchUrl, NetworkFetchError } from './network';
 import { tryMobileAPIBypass, tryCacheBypass, isReadOnlyUrl, shouldTryCacheFirst, isConsentWall, isFastRouteCandidate, fetchFastRoute } from './router';
 import type { FastRouteRaw } from './router';
 import { buildDOM } from './dom';
+import { serializeDocument } from './serialize';
 import { resolveStyles } from './css-resolver';
 import { calculateLayout, calculateSubtreeLayout } from './yoga-layout';
 import { resolveGridLayout } from './grid-resolver';
@@ -769,7 +770,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       const tier = 'vdom' as const;
       const deductions: import('./types').ConfidenceDeduction[] = [];
 
-      const liveHtml = document.documentElement?.outerHTML ?? html;
+      const liveHtml = serializeDocument(document, html);
 
       const sessionState: SessionState = {
         ...(priorSession
@@ -1005,7 +1006,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   }
 
   // ── Step 8: Session persistence ───────────────────────────────────────────────
-  const liveHtml = usedTextFallback ? html : (document.documentElement?.outerHTML ?? html);
+  const liveHtml = usedTextFallback ? html : serializeDocument(document, html);
 
   const sessionState: SessionState = {
     ...(priorSession
