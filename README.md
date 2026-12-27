@@ -236,8 +236,9 @@ Click a result by elementId with /api/act, or perceive its url directly.
 **POST /api/perceive** — load a page, start or resume a session
 
 ```json
-{ "url": "https://...", "sessionId": "optional", "stateId": "optional" }
-→ { "sessionId", "gdgMap", "confidence", "tier", "jsErrors" }
+{ "url": "https://...", "sessionId": "optional", "stateId": "optional",
+  "expectedVersion": "optional" }
+→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "jsErrors" }
 ```
 
 **POST /api/act** — interact with the current page
@@ -246,9 +247,10 @@ Click a result by elementId with /api/act, or perceive its url directly.
 {
   "sessionId": "sess:abc123",
   "action": { "type": "click", "elementId": 3 },
+  "expectedVersion": "optional",
   "intervention": "optional human instruction"
 }
-→ { "sessionId", "gdgMap", "confidence", "tier" }
+→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier" }
 ```
 
 **GET /api/search?q=...**: search the web through Hollow
@@ -273,6 +275,13 @@ GET /api/search?q=best+coffee+victoria+bc
 **GET /api/session/:sessionId** — current session state
 
 **DELETE /session/:sessionId** — close session, free Redis state
+
+Session checkpoints are versioned and read-after-write consistent:
+persistence completes before the response is sent, every response
+carries `stateVersion`, and a later perceive or act may pass it back as
+`expectedVersion`. A mismatch returns 409 with `currentVersion` instead
+of silently acting on a stale checkpoint, so an agent can re-perceive
+and reconcile. Omitting `expectedVersion` keeps the old behavior.
 
 Sessions carry a cookie jar. `Set-Cookie` is captured on every fetch
 (including redirect hops), stored with the session in Redis, and sent

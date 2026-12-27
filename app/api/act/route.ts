@@ -9,7 +9,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from 'next/server';
-import { loadSession } from '@/lib/hollow/session';
+import { loadSession, assertExpectedVersion, SessionVersionConflictError } from '@/lib/hollow/session';
 import { buildDOM } from '@/lib/hollow/dom';
 import { perceive } from '@/lib/hollow/pipeline';
 import { getEmitter } from '@/lib/hollow/sse-emitter';
@@ -51,6 +51,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    // Refuse to act on a stale checkpoint when the caller named the
+    // version it last saw. 409 carries currentVersion for reconcile.
+    assertExpectedVersion(session, body.expectedVersion);
     // Load the persisted DOM and apply the action
     // Act needs real click handlers, so external bundles load here even on
     // SSR-rich pages where perceive skips them for speed.
@@ -66,7 +69,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
       window.happyDOM.close();
       return NextResponse.json(
-        { ...(await perceive({ url: action.url, sessionId: body.sessionId, cookies: jar })), contentTrust: 'untrusted-page-content' },
+        { ...(await perceive({ url: action.url, sessionId: body.sessionId, cookies: jar, expectedVersion: body.expectedVersion })), contentTrust: 'untrusted-page-content' },
         { status: 200, headers: verdict.headers }
       );
     }
@@ -140,7 +143,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
           window.happyDOM.close();
           return NextResponse.json(
-            { ...(await perceive({ url: targetUrl, sessionId, cookies: jar })), contentTrust: 'untrusted-page-content' },
+            { ...(await perceive({ url: targetUrl, sessionId, cookies: jar, expectedVersion: body.expectedVersion })), contentTrust: 'untrusted-page-content' },
             { status: 200, headers: verdict.headers }
           );
         }
@@ -169,6 +172,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       url: session.url,
       sessionId,
       cookies: jar,
+      expectedVersion: body.expectedVersion,
     });
 
     // Surface any intervention in the response for Matrix Mirror
@@ -177,6 +181,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       { status: 200, headers: verdict.headers }
     );
   } catch (err) {
+    if (err instanceof SessionVersionConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, currentVersion: err.currentVersion, expectedVersion: err.expectedVersion },
+        { status: 409 }
+      );
+    }
     console.error('[hollow/act]', err);
     // Generic message: internal error detail stays in server logs.
     return NextResponse.json({ error: 'Action failed' }, { status: 500 });

@@ -28,7 +28,7 @@ import { generateGDGSpatial } from './gdg-spatial';
 import { findFiberRoots, traverseFiber, generateVDOMMap } from './vdom';
 import { scoreConfidence } from './confidence';
 import { detectChallenge } from './challenge';
-import { loadSession, saveSession, newSession, bumpSession } from './session';
+import { loadSession, saveSession, newSession, bumpSession, assertExpectedVersion } from './session';
 import { getStateProvider } from './state-provider';
 import { sanitizeJar, mergeCookies, harvestDocumentCookies } from './cookies';
 import type { StoredCookie } from './types';
@@ -324,6 +324,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       ? loadedSession
       : null;
   const priorSession = loadedSession;
+  // Optimistic-concurrency guard: if the caller named the checkpoint it
+  // last saw and the stored one has moved on, refuse rather than act on
+  // stale state. Throws SessionVersionConflictError, routes map to 409.
+  if (req.sessionId) assertExpectedVersion(loadedSession, req.expectedVersion);
+  let lastStateVersion = loadedSession?.version ?? 0;
 
   // ── Session cookie jar ──────────────────────────────────────────────────────
   // Starts from the stored session jar, merges any updates the act route
@@ -358,6 +363,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   // the state provider (when one is in play) on every exit path.
   const persistSession = async (state: SessionState) => {
     const timings = await saveSession(state);
+    lastStateVersion = timings.version;
+    // Keep the loaded base current: some paths save twice in one request
+    // (cache fallback, then pipeline), and the second save must build on
+    // the first save's version, not the originally loaded one.
+    if (priorSession) priorSession.version = timings.version;
     if (req.stateId) {
       getStateProvider()
         .dehydrate(sessionId, req.stateId, { cookies: state.cookies ?? [] })
@@ -443,6 +453,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           const ts = now();
           const sessionState: SessionState = {
             ...newSession(sessionId, req.url!, ''),
+            version: priorSession?.version ?? 0,
             gdgMap: mr.gdgMap,
             confidence: 1.0,
             tier: 'mobile-api',
@@ -458,7 +469,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
           emit.emit(sessionId, 'tier', { tier: 'mobile-api' });
           console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=mobile-api domain=${mr.domain} raceMs=${raceMs}`);
-          return { sessionId: `sess:${sessionId}`, gdgMap: mr.gdgMap, domDelta: '', confidence: 1.0, confidenceDeductions: [], jsErrors: [], tier: 'mobile-api', elementCount: 0, actionableCount: 0, tokenEstimate: mr.tokenEstimate, timings };
+          return { sessionId: `sess:${sessionId}`, gdgMap: mr.gdgMap, domDelta: '', confidence: 1.0, confidenceDeductions: [], jsErrors: [], tier: 'mobile-api', elementCount: 0, actionableCount: 0, tokenEstimate: mr.tokenEstimate, stateVersion: lastStateVersion, timings };
         }
 
         // Cache: confidence 0.70 — use if above threshold; keep as WAF fallback otherwise
@@ -481,7 +492,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
             emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
             emit.emit(sessionId, 'tier', { tier: 'cache' });
             console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache source=${raw.cacheResult.source} raceMs=${raceMs}`);
-            return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, timings };
+            return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, stateVersion: lastStateVersion, timings };
           }
 
           // Below confidence threshold — save for WAF fallback, continue to pipeline
@@ -530,7 +541,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
           emit.emit(sessionId, 'tier', { tier: 'cache' });
           console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache-fallback source=${cacheResultMeta.source}`);
-          return { sessionId: `sess:${sessionId}`, gdgMap: cachedFallback.gdgMap, domDelta: dd(cachedFallback.html), confidence: cachedFallback.confidence, confidenceDeductions: cachedFallback.deductions, jsErrors: cachedFallback.jsErrors, tier: 'cache', elementCount: cachedFallback.elementCount, actionableCount: cachedFallback.actionableCount, tokenEstimate: cachedFallback.tokenEstimate, timings };
+          return { sessionId: `sess:${sessionId}`, gdgMap: cachedFallback.gdgMap, domDelta: dd(cachedFallback.html), confidence: cachedFallback.confidence, confidenceDeductions: cachedFallback.deductions, jsErrors: cachedFallback.jsErrors, tier: 'cache', elementCount: cachedFallback.elementCount, actionableCount: cachedFallback.actionableCount, tokenEstimate: cachedFallback.tokenEstimate, stateVersion: lastStateVersion, timings };
         }
 
         // No fallback — propagate the error (WAF block, HTTP error, etc.)
@@ -655,6 +666,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       elementCount: 0,
       actionableCount: textResult.actionableCount,
       tokenEstimate: textResult.tokenEstimate,
+      stateVersion: lastStateVersion,
       timings,
     };
   }
@@ -773,6 +785,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         elementCount: vdomResult.nodeCount,
         actionableCount: vdomResult.actionableCount,
         tokenEstimate: vdomResult.tokenEstimate,
+        stateVersion: lastStateVersion,
         timings,
       };
     }
@@ -949,7 +962,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
       emit.emit(sessionId, 'tier', { tier: 'cache' });
       console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache source=${cacheResult.source}`);
-      return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, timings };
+      return { sessionId: `sess:${sessionId}`, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, stateVersion: lastStateVersion, timings };
     }
   }
 
@@ -1031,6 +1044,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     elementCount: layoutMap.size,
     actionableCount: gdg.actionableCount,
     tokenEstimate: gdg.tokenEstimate,
+    stateVersion: lastStateVersion,
     timings,
   };
 }

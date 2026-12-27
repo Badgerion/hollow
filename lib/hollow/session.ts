@@ -12,12 +12,55 @@ import { promisify } from 'util';
 import { brotliCompress, brotliDecompress, constants as zlibConstants } from 'zlib';
 import type { SessionState } from './types';
 import { getRedis, hasRedis, redisUsable } from './redis';
-import { waitUntil } from '@vercel/functions';
 
 const brotliCompressAsync  = promisify(brotliCompress);
 const brotliDecompressAsync = promisify(brotliDecompress);
 
 const BROTLI_PREFIX = 'brotli:';
+
+// Stored values are wrapped as hv1:<version>:<payload> so the checkpoint
+// version is readable without decompressing, and a conditional Lua write
+// can refuse to overwrite a newer checkpoint with an older one. Legacy
+// values (no prefix) are version 0.
+const ENVELOPE_RE = /^hv1:(\d+):/;
+export function storedVersion(raw: string | null | undefined): number {
+  if (!raw) return -1;
+  const m = ENVELOPE_RE.exec(raw);
+  return m ? parseInt(m[1], 10) : 0;
+}
+function wrapStored(version: number, payload: string): string {
+  return `hv1:${version}:${payload}`;
+}
+function unwrapStored(raw: string): string {
+  return raw.replace(ENVELOPE_RE, '');
+}
+
+/** Thrown when a caller acts on a checkpoint that is no longer current,
+ * or a save loses the race against a newer checkpoint. Routes map this
+ * to 409 with currentVersion so the agent can re-perceive and retry. */
+export class SessionVersionConflictError extends Error {
+  readonly code = 'session_version_conflict';
+  constructor(
+    readonly currentVersion: number,
+    readonly expectedVersion?: number,
+  ) {
+    super(
+      `Session state version conflict: expected ${expectedVersion ?? 'a newer checkpoint'}, current is ${currentVersion}. Re-perceive to get the current stateVersion, then retry.`
+    );
+    this.name = 'SessionVersionConflictError';
+  }
+}
+
+export function assertExpectedVersion(
+  session: SessionState | null,
+  expectedVersion: number | undefined,
+): void {
+  if (expectedVersion === undefined) return;
+  const current = session?.version ?? 0;
+  if (!session || current !== expectedVersion) {
+    throw new SessionVersionConflictError(current, expectedVersion);
+  }
+}
 
 async function compress(json: string): Promise<string> {
   const input = Buffer.from(json, 'utf8');
@@ -57,44 +100,74 @@ if (hasRedis()) {
 const g = global as typeof globalThis & { __hollowMemStore?: Map<string, string> };
 if (!g.__hollowMemStore) g.__hollowMemStore = new Map<string, string>();
 const memStore = g.__hollowMemStore;
+function setMemIfNewer(key: string, value: string, ttl: number): boolean {
+  const existing = memStore.get(key);
+  if (existing === value) return true; // this exact checkpoint already landed
+  if (existing && storedVersion(existing) >= storedVersion(value)) return false;
+  memStore.set(key, value);
+  setTimeout(() => {
+    if (memStore.get(key) === value) memStore.delete(key);
+  }, ttl * 1000);
+  return true;
+}
 
 async function kvGet(key: string): Promise<string | null> {
-  if (!redisUsable()) return memStore.get(key) ?? null;
+  const mem = memStore.get(key) ?? null;
+  if (!redisUsable()) return mem;
   try {
     const fromRedis = await getRedis().get<string>(key);
-    // A just-saved session may still be in flight to Redis (deferred write);
-    // the synchronous in-memory copy covers act calls that land immediately.
-    return fromRedis ?? memStore.get(key) ?? null;
+    if (!fromRedis) return mem;
+    // Return whichever copy is newer. The previous implementation
+    // preferred any Redis value over the in-memory copy, so a deferred
+    // write still in flight meant reads returned the stale checkpoint
+    // even in the same process (seat 12B after saving 14A).
+    if (mem && storedVersion(mem) > storedVersion(fromRedis)) return mem;
+    return fromRedis;
   } catch {
-    return memStore.get(key) ?? null;
+    return mem;
   }
 }
 
-async function kvSet(key: string, value: string, ttl: number): Promise<void> {
+// Conditional write: only land if no newer checkpoint is already stored.
+// Returns the version that won (the new one on success, the existing
+// newer one on rejection). Prevents a slow older write overwriting a
+// newer checkpoint, the cross-instance form of the stale-read race.
+const CONDITIONAL_SET_LUA = `
+local cur = redis.call('GET', KEYS[1])
+if cur then
+  local v = string.match(cur, '^hv1:(%d+):')
+  if v and tonumber(v) >= tonumber(ARGV[3]) then
+    return {0, tonumber(v)}
+  end
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return {1, tonumber(ARGV[3])}
+`;
+
+async function kvSet(key: string, value: string, ttl: number): Promise<{ written: boolean; currentVersion: number }> {
+  const version = storedVersion(value);
   if (!redisUsable()) {
-    console.log(`[hollow/session] kvSet key=${key} → memStore (no Redis)`);
-    memStore.set(key, value);
-    setTimeout(() => memStore.delete(key), ttl * 1000);
-    return;
+    const written = setMemIfNewer(key, value, ttl);
+    return { written, currentVersion: written ? version : storedVersion(memStore.get(key)) };
   }
-  console.log(`[hollow/session] kvSet key=${key} → Redis SET ex=${ttl}`);
   try {
-    await getRedis().set(key, value, { ex: ttl });
-    console.log(`[hollow/session] kvSet key=${key} → Redis OK`);
+    const res = await getRedis().eval(CONDITIONAL_SET_LUA, [key], [value, ttl, version]) as [number, number];
+    const written = Number(res?.[0]) === 1;
+    if (written) setMemIfNewer(key, value, ttl);
+    return { written, currentVersion: Number(res?.[1] ?? version) };
   } catch (err) {
-    console.error(`[hollow/session] kvSet key=${key} → Redis FAILED, falling back to memStore`, err);
-    memStore.set(key, value);
-    setTimeout(() => memStore.delete(key), ttl * 1000);
+    console.error(`[hollow/session] kvSet key=${key} Redis FAILED, falling back to memStore`, err instanceof Error ? err.message : err);
+    const written = setMemIfNewer(key, value, ttl);
+    return { written, currentVersion: written ? version : storedVersion(memStore.get(key)) };
   }
 }
 
 async function kvDelete(key: string): Promise<void> {
-  if (!redisUsable()) { memStore.delete(key); return; }
+  memStore.delete(key);
+  if (!redisUsable()) return;
   try {
     await getRedis().del(key);
-  } catch {
-    memStore.delete(key);
-  }
+  } catch { /* mem copy already gone */ }
 }
 
 // ─── Session CRUD ─────────────────────────────────────────────────────────────
@@ -103,8 +176,13 @@ export async function loadSession(sessionId: string): Promise<SessionState | nul
   const stored = await kvGet(`hollow:session:${sessionId}`);
   if (!stored) return null;
   try {
-    const json = await decompress(stored);
-    return JSON.parse(json) as SessionState;
+    const json = await decompress(unwrapStored(stored));
+    const state = JSON.parse(json) as SessionState;
+    // Envelope version is authoritative (it is what conditional writes
+    // compare); fall back to the in-state field for legacy records.
+    const v = storedVersion(stored);
+    state.version = v > 0 ? v : (state.version ?? 0);
+    return state;
   } catch {
     return null;
   }
@@ -138,57 +216,50 @@ async function updateSessionsIndex(state: SessionState): Promise<void> {
   }
 }
 
-export interface SaveSessionTimings { compressMs: number; kvMs: number; indexMs: number; deferred?: boolean }
+export interface SaveSessionTimings { compressMs: number; kvMs: number; indexMs: number; version: number }
 
 export async function saveSession(state: SessionState): Promise<SaveSessionTimings> {
   const t0 = Date.now();
-  const json = JSON.stringify(state);
-  const stored = await compress(json);
-  const compressMs = Date.now() - t0;
-  // Awaited, fire-and-forget is not safe in Vercel serverless (lambda exits
-  // on response, killing unawaited promises before they complete). The index
-  // update is independent of the session write, so run both concurrently
-  // instead of paying two sequential Redis round trips.
-  // updateSessionsIndex has its own try/catch so it never throws.
-  // Synchronous in-memory copy first, so an act call landing on this
-  // instance immediately after perceive finds the session even while the
-  // Redis write is still in flight.
-  memStore.set(`hollow:session:${state.sessionId}`, stored);
-  setTimeout(() => memStore.delete(`hollow:session:${state.sessionId}`), SESSION_TTL * 1000);
+  // Version is exactly one past the loaded base. Two writers built on
+  // the same base therefore attempt the same version, and the
+  // conditional write lets only the first land; the second conflicts
+  // instead of silently overwriting. (No process-local floor: that
+  // would disguise a stale-base writer as a fresh one.)
+  const version = (state.version ?? 0) + 1;
+  state.version = version;
+  state.updatedAt = Date.now();
 
+  const json = JSON.stringify(state);
+  const stored = wrapStored(version, await compress(json));
+  const compressMs = Date.now() - t0;
+  const key = `hollow:session:${state.sessionId}`;
+
+  // Synchronous in-memory copy first (only if newer), so a read landing
+  // on this instance immediately finds the checkpoint.
+  setMemIfNewer(key, stored, SESSION_TTL);
+
+  // Persistence is awaited before the response, always. The previous
+  // implementation raced the Redis write against an 800ms timer and
+  // handed the remainder to waitUntil; a slower write meant the agent
+  // resumed from the previous checkpoint (reproduced Dec 26: 1.8s write,
+  // immediate read returned the stale seat, 3 of 3). Read-after-write
+  // consistency is a correctness property, not a latency optimization:
+  // the response is the agent's signal that state is authoritative, so
+  // it must not be sent until the checkpoint has landed. The index
+  // update is independent and runs concurrently.
   let kvMs = 0;
   let indexMs = 0;
-  const persist = Promise.all([
-    (async () => { const t = Date.now(); await kvSet(`hollow:session:${state.sessionId}`, stored, SESSION_TTL); kvMs = Date.now() - t; })(),
+  const [kv] = await Promise.all([
+    (async () => { const t = Date.now(); const r = await kvSet(key, stored, SESSION_TTL); kvMs = Date.now() - t; return r; })(),
     (async () => { const t = Date.now(); await updateSessionsIndex(state); indexMs = Date.now() - t; })(),
-  ]).then(() => {
-    console.log(`[hollow/session] save compress=${compressMs}ms kv=${kvMs}ms index=${indexMs}ms bytes=${stored.length}`);
-  }).catch(err => {
-    console.error('[hollow/session] persist failed:', err instanceof Error ? err.message : err);
-  });
-
-  // Redis latency on the deployed instance grows per request (measured
-  // 160ms to 3.9s over 12 sequential perceives, event loop idle, heap
-  // stable), so persistence must not sit on the response path. On Vercel,
-  // waitUntil keeps the function alive until the write settles; locally
-  // there is no freeze, so await it directly.
-  if (process.env.VERCEL && redisUsable()) {
-    // Give Redis a bounded chance to land before responding (it usually
-    // does in a few hundred ms on a fresh instance); if it is in its slow
-    // regime, hand the remainder to waitUntil instead of blocking.
-    // Pure deferral was measured losing writes, so never defer blindly.
-    const landed = await Promise.race([
-      persist.then(() => true),
-      new Promise<boolean>(resolve => setTimeout(() => resolve(false), 800)),
-    ]);
-    if (!landed) {
-      waitUntil(persist);
-      return { compressMs, kvMs: 0, indexMs: 0, deferred: true };
-    }
-    return { compressMs, kvMs, indexMs };
+  ]);
+  console.log(`[hollow/session] save v=${version} compress=${compressMs}ms kv=${kvMs}ms index=${indexMs}ms bytes=${stored.length}`);
+  if (!kv.written) {
+    // A newer checkpoint already exists: this save was built on stale
+    // state. Surface it instead of silently losing the update.
+    throw new SessionVersionConflictError(kv.currentVersion, version - 1);
   }
-  await persist;
-  return { compressMs, kvMs, indexMs };
+  return { compressMs, kvMs, indexMs, version };
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
@@ -209,6 +280,7 @@ export function newSession(
     createdAt: now,
     updatedAt: now,
     stepCount: 0,
+    version: 0,
     ...(cookies && cookies.length > 0 ? { cookies } : {}),
   };
 }
@@ -238,7 +310,7 @@ export async function listSessions(): Promise<Pick<SessionState, 'sessionId' | '
     for (const [key, value] of memStore.entries()) {
       if (!key.startsWith(SESSION_PREFIX)) continue;
       try {
-        const json = await decompress(value);
+        const json = await decompress(unwrapStored(value));
         const state = JSON.parse(json) as SessionState;
         results.push({ sessionId: state.sessionId, url: state.url, tier: state.tier, confidence: state.confidence, updatedAt: state.updatedAt });
       } catch { /* skip corrupt entries */ }

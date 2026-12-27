@@ -28,6 +28,8 @@ export interface RedisClient {
   lrange<T = string>(key: string, start: number, stop: number): Promise<T[]>;
   /** Glob-pattern key scan. Only supports trailing-wildcard patterns (e.g. "prefix:*"). */
   keys(pattern: string): Promise<string[]>;
+  /** Run a Lua script (conditional writes). */
+  eval(script: string, keys: string[], args: (string | number)[]): Promise<unknown>;
 }
 
 // ─── Upstash REST adapter ─────────────────────────────────────────────────────
@@ -51,6 +53,8 @@ function makeUpstashClient(): RedisClient {
     expire: (key: string, seconds: number) => client.expire(key, seconds),
     lrange: <T>(key: string, start: number, stop: number) => client.lrange<T>(key, start, stop),
     keys: (pattern: string) => client.keys(pattern),
+    eval: (script: string, keys: string[], args: (string | number)[]) =>
+      client.eval(script, keys, args as string[]),
   };
 }
 
@@ -117,6 +121,8 @@ function makeIORedisClient(role: string): RedisClient {
       });
     },
     keys: (pattern: string) => redis.keys(pattern),
+    eval: (script: string, keys: string[], args: (string | number)[]) =>
+      redis.eval(script, keys.length, ...keys, ...args.map(String)),
   };
 }
 

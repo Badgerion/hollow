@@ -14,6 +14,7 @@ import { perceive } from '@/lib/hollow/pipeline';
 import type { PerceiveRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
 import { urlLiteralBlockReason } from '@/lib/hollow/ssrf';
+import { SessionVersionConflictError } from '@/lib/hollow/session';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   // Rate limiting: per-IP burst + sustained refill, per-IP hourly cap,
@@ -51,6 +52,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       html: body.html,
       stateId: body.stateId,
       includeDomDelta: body.includeDomDelta,
+      expectedVersion: body.expectedVersion,
     });
 
     // Hydra dehydrate happens inside the pipeline, which hands the
@@ -64,6 +66,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
     });
   } catch (err) {
+    if (err instanceof SessionVersionConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, currentVersion: err.currentVersion, expectedVersion: err.expectedVersion },
+        { status: 409 }
+      );
+    }
     // Structured network errors (WAF block, HTTP error) — return as clean JSON
     const networkPayload = (err as { hollowNetworkPayload?: unknown }).hollowNetworkPayload;
     if (networkPayload) {

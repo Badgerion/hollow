@@ -132,7 +132,7 @@ export interface PipelineTimings {
   gdg:      number;
   /** Session persistence: compression + KV write (ms) */
   session?: number;
-  sessionDetail?: { compressMs: number; kvMs: number; indexMs: number; deferred?: boolean };
+  sessionDetail?: { compressMs: number; kvMs: number; indexMs: number; version?: number };
   /** Event loop lag sampled at pipeline start (ms) */
   eventLoopLagMs?: number;
   heapUsedMb?: number;
@@ -176,6 +176,13 @@ export interface SessionState {
   createdAt: number;
   updatedAt: number;
   stepCount: number;
+  /**
+   * Monotonic checkpoint version, incremented on every save. Responses
+   * carry it as stateVersion; callers may pass it back as expectedVersion
+   * on the next act/perceive to detect acting on a stale checkpoint.
+   * Absent on pre-versioning records (treated as 0).
+   */
+  version?: number;
   // Snapshot of the last perceive result — used by the polling fallback endpoint
   gdgMap?: string;
   confidence?: number;
@@ -198,6 +205,9 @@ export interface HollowPerceiveResult {
   challenge?: { provider?: string; reason?: string };
   jsErrors: JSError[];
   tier: 'hollow' | 'partial' | 'vdom' | 'mobile-api' | 'cache' | 'text';
+  /** Version of the session checkpoint this response persisted. Pass back
+   * as expectedVersion on the next call to guard against stale state. */
+  stateVersion: number;
   elementCount: number;
   actionableCount: number;
   tokenEstimate: number;
@@ -210,6 +220,12 @@ export interface PerceiveRequest {
   /** Target URL. Required unless `html` is provided directly. */
   url?: string;
   sessionId?: string;
+  /**
+   * Optional optimistic-concurrency guard: the stateVersion the caller
+   * last saw for this session. Mismatch returns 409 with currentVersion
+   * instead of silently acting on a stale checkpoint.
+   */
+  expectedVersion?: number;
   /** Skip network fetch — parse this HTML directly. Useful for testing or pre-fetched content. */
   html?: string;
   /** Hydra hook — opaque state ID passed to the registered StateProvider for hydrate/dehydrate. */
@@ -233,6 +249,8 @@ export interface ActAction {
 
 export interface ActRequest {
   sessionId: string;
+  /** Optional stateVersion guard, same semantics as PerceiveRequest. */
+  expectedVersion?: number;
   action: ActAction;
   intervention?: string;
 }

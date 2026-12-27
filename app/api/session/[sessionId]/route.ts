@@ -35,6 +35,7 @@ export async function GET(
     tier:          session.tier          ?? null,
     tokenEstimate: session.tokenEstimate ?? null,
     stepCount:     session.stepCount,
+    stateVersion:  session.version ?? 0,
     updatedAt:     session.updatedAt,
   });
 }

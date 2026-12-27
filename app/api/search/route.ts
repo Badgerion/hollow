@@ -175,6 +175,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         query: q,
         engine: 'brave',
         sessionId: result.sessionId,
+        stateVersion: result.stateVersion,
         confidence: result.confidence,
         tier: result.tier,
         challenge: result.challenge,
