@@ -14,7 +14,8 @@ import { installSubresourceGuard } from './ssrf';
 // Page scripts fetch subresources through raw http/https; guard that
 // path against private targets before any window exists.
 installSubresourceGuard();
-import type { StoredCookie } from './types';
+import type { StoredCookie, ExecutionSettings, StorageSnapshot } from './types';
+import { injectStorage } from './storage';
 
 export interface DOMResult {
   window: Window;
@@ -48,6 +49,13 @@ export interface BuildDOMOptions {
    * cookies are never exposed to scripts.
    */
   cookies?: StoredCookie[];
+  /**
+   * Origin storage snapshot (v2 tab path), injected into
+   * localStorage/sessionStorage before any page script runs.
+   */
+  storage?: StorageSnapshot;
+  /** Profile settings (v2 tab path): viewport, UA, locale, timezone. */
+  settings?: ExecutionSettings;
 }
 
 /** Count actionable elements in raw HTML without parsing it. */
@@ -85,8 +93,8 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
 
   const window = new Window({
     url,
-    width: VIEWPORT_WIDTH,
-    height: VIEWPORT_HEIGHT,
+    width: options.settings?.viewport?.width ?? VIEWPORT_WIDTH,
+    height: options.settings?.viewport?.height ?? VIEWPORT_HEIGHT,
     settings: {
       disableJavaScriptFileLoading: !loadExternal,
       disableJavaScriptEvaluation: false,
@@ -216,6 +224,45 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         window.document.cookie = assignment;
       } catch { /* a rejected assignment must not break the pipeline */ }
     }
+  }
+
+  // Profile settings (v2): navigator identity, locale, and timezone
+  // formatting, applied before document.write so page scripts see the
+  // profile the agent is browsing as. Date timezone offsets still follow
+  // the host process; Intl formatting and resolvedOptions follow the
+  // profile. Invalid timezones are ignored, never thrown.
+  if (options.settings) {
+    const { userAgent, locale, timezone } = options.settings;
+    try {
+      if (userAgent) Object.defineProperty(window.navigator, 'userAgent', { value: userAgent, configurable: true });
+      if (locale) {
+        Object.defineProperty(window.navigator, 'language', { value: locale, configurable: true });
+        const base = locale.split('-')[0];
+        Object.defineProperty(window.navigator, 'languages', {
+          value: base && base !== locale ? [locale, base] : [locale],
+          configurable: true,
+        });
+      }
+      if (timezone) {
+        const OrigDTF = Intl.DateTimeFormat;
+        // Throws RangeError on an unknown zone: validate before patching.
+        new OrigDTF('en-US', { timeZone: timezone });
+        const PatchedDTF = function (locales?: string | string[], opts?: Intl.DateTimeFormatOptions) {
+          return new OrigDTF(locales, { timeZone: timezone, ...(opts ?? {}) });
+        } as unknown as typeof Intl.DateTimeFormat;
+        (PatchedDTF as { prototype: unknown }).prototype = OrigDTF.prototype;
+        PatchedDTF.supportedLocalesOf = OrigDTF.supportedLocalesOf;
+        Object.defineProperty(window, 'Intl', {
+          value: { ...Intl, DateTimeFormat: PatchedDTF },
+          configurable: true,
+        });
+      }
+    } catch { /* a rejected settings patch must not break the pipeline */ }
+  }
+
+  // Inject origin storage before document.write (level C restore).
+  if (options.storage) {
+    injectStorage(window, options.storage);
   }
 
   // Write the HTML into the document

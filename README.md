@@ -295,7 +295,7 @@ returned in API responses. `GET /api/search` accepts an optional
 
 `stateId` is the Hydra inlet — an optional hook for injecting cookies, auth tokens, and localStorage before the pipeline runs. Hydrated cookies merge into the session jar before the fetch, and the updated jar is dehydrated back after it.
 
-### V2 browser layer: profiles and tabs (rebuild phase 1)
+### V2 browser layer: profiles and tabs (rebuild phases 1 and 2)
 
 Hollow is being rebuilt to be structured like a real browser: Profile
 over Tab over ephemeral page execution. V2 is additive. Every v1
@@ -307,8 +307,9 @@ Chrome share one cookie jar.
 
 - **POST /api/v2/profiles** `{ settings?: { userAgent, locale, timezone, viewport } }`
   creates a profile. The profileId is a bearer capability, like a
-  session ID. Settings are stored and validated in phase 1; applying
-  them to page execution is phase 2.
+  session ID. Settings apply to tab execution: user agent and locale
+  in fetch headers and `navigator`, viewport in layout, timezone in
+  `Intl` formatting.
 - **GET /api/v2/profiles/:profileId** public view: settings, permissions,
   cookie count and domains (never values), storage origins, counts.
 - **PATCH /api/v2/profiles/:profileId** update settings and per-origin
@@ -316,13 +317,17 @@ Chrome share one cookie jar.
 - **GET /api/v2/profiles/:profileId/history** navigation history across
   tabs, newest first. `?tabId=` filters, `?limit=` caps.
 - **GET/PUT /api/v2/profiles/:profileId/storage** origin-partitioned
-  localStorage/sessionStorage snapshots (continuity level C store).
-  Phase 1 ships the partition store; injecting snapshots into the page
-  before scripts run and harvesting after act is phase 2.
-- **GET /api/v2/profiles/:profileId/downloads** downloads shelf. Design:
-  files land quarantined, type and size checked, the agent gets a
-  reference, never raw path access. Capture is phase 2; shelf is empty
-  until then.
+  localStorage/sessionStorage snapshots (continuity level C). Tab
+  perceive/act injects the target origin partition before page scripts
+  run and harvests it back after, capped at 200 keys and 8KB per value.
+  One origin's storage never seeds another, including across redirects.
+- **GET /api/v2/profiles/:profileId/downloads** downloads shelf. A tab
+  act `{ type: "download", url | elementId }` with the download
+  capability granted, or clicking an anchor with a `download`
+  attribute, captures the file server-side: SSRF guard per hop, 10MB
+  streaming cap, quarantine type check (executables, scripts, and HTML
+  rejected even when mislabeled). The agent gets reference metadata
+  (filename, bytes, sha256, status), never raw path access.
 - **POST /api/v2/tabs** `{ profileId, url?, capabilities? }` opens a tab.
   Capabilities are per-tab grants: `navigate`, `fill`, `submit` default
   on; `download` and `script` (script injection) default off and are
@@ -334,18 +339,29 @@ Chrome share one cookie jar.
   `stateVersion`.
 - **POST /api/v2/tabs/:tabId/perceive** `{ url?, expectedVersion? }` and
   **POST /api/v2/tabs/:tabId/act** `{ action, expectedVersion? }` run the
-  same pipeline as v1, with the profile jar merged in before and back
-  after, stack and history updated. Act adds `back` and `forward`.
-  The `expectedVersion` contract is identical to v1: mismatch is 409
-  with `currentVersion`.
+  same pipeline as v1, with the profile jar and origin storage merged
+  in before and back after, stack and history updated. Act adds
+  `back`, `forward`, and `download`. The `expectedVersion` contract is
+  identical to v1: mismatch is 409 with `currentVersion`.
+- **POST /api/v2/tabs/:tabId/act/sequence**
+  `{ actions, expectedVersion?, idempotencyKey? }` executes actions
+  atomically in one page execution (continuity level E), so JS state
+  survives between them: `{ type: "reselect" }` clicks the tab's last
+  chosen element, then a submit click carries the choice. A repeated
+  `idempotencyKey` replays the recorded outcome instead of executing,
+  so a retry after a disconnect never double-submits.
 - **GET /api/v2/tabs/:tabId/history** and **/events**: per-tab history
   and event log.
 
 Tab status follows the connection-blip lifecycle, `live -> blipping ->
 reconciling -> live`, treating a dropped live connection like a Wi-Fi
-disconnect rather than a failure. Phase 1 ships the state machine and
-event log, driven explicitly via PATCH; the keeper tier that holds live
-sockets and drives transitions from real disconnects is a later phase.
+disconnect rather than a failure. The state machine and event log ship
+now, driven explicitly via PATCH. Phase 3 is the keeper tier: a
+lightweight always-on relay that holds WebSocket/SSE wires only for
+tabs that need them, detects drops, freezes intent, reconnects with
+resume data (last event ID, subscriptions), re-perceives to reconcile,
+and reports one recovered event. Perceive/act stays serverless; the
+keeper holds wires, not browsers.
 
 Migration: nothing to migrate. V1 sessions keep working as ephemeral
 default-profile tabs. New integrations should create a profile, open

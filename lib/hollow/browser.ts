@@ -1,5 +1,5 @@
 /**
- * Hollow v2 browser layer, rebuild phase 1 (Dec 26, 2026).
+ * Hollow v2 browser layer, rebuild phases 1 and 2 (Dec 26, 2026).
  *
  * Profile over Tab over ephemeral page execution. The profile is the
  * durable browser identity (cookie jar, storage partitions, history,
@@ -23,7 +23,8 @@
  */
 
 import { randomUUID } from 'crypto';
-import type { StoredCookie } from './types';
+import type { StoredCookie, StorageHarvest } from './types';
+import { sanitizeStorageSnapshot } from './storage';
 import { sanitizeJar, mergeCookies } from './cookies';
 import { getRedis, redisUsable } from './redis';
 
@@ -64,6 +65,9 @@ export interface DownloadRecord {
   filename?: string;
   contentType?: string;
   bytes?: number;
+  sha256?: string;
+  /** Quarantine rejection reason, when status is rejected. */
+  reason?: string;
   status: 'quarantined' | 'ready' | 'rejected';
   at: number;
 }
@@ -77,7 +81,7 @@ export interface Profile {
   storage: Record<string, StoragePartition>;
   permissions: Record<string, OriginPermissions>;
   history: HistoryEntry[];
-  /** Downloads shelf. Phase 1 is design plus empty shelf; capture is phase 2. */
+  /** Downloads shelf: metadata records; bytes live under download keys. */
   downloads: DownloadRecord[];
   createdAt: number;
   updatedAt: number;
@@ -104,7 +108,7 @@ export const DEFAULT_CAPABILITIES: TabCapabilities = {
 };
 
 export interface TabEvent {
-  type: 'status' | 'navigate' | 'capability-denied' | 'created';
+  type: 'status' | 'navigate' | 'capability-denied' | 'created' | 'download' | 'sequence';
   detail: string;
   at: number;
 }
@@ -127,6 +131,17 @@ export interface Tab {
   chosenIds: { elementId: number; action: string; url: string | null; at: number }[];
   /** Last stateVersion acknowledged by the backing session checkpoint. */
   stateVersion: number;
+  /**
+   * Idempotency records for atomic sequences, keyed by caller key.
+   * A repeated key replays the recorded outcome instead of executing
+   * again, so a blip retry never double-submits.
+   */
+  idempotency?: Record<string, {
+    at: number;
+    stateVersion: number;
+    finalUrl: string | null;
+    payload: Record<string, unknown>;
+  }>;
   events: TabEvent[];
   createdAt: number;
   updatedAt: number;
@@ -322,9 +337,8 @@ function sanitizeStorageRecord(input: unknown): Record<string, string> | null {
 
 /**
  * Store a localStorage/sessionStorage snapshot under its origin partition.
- * Phase 1 ships the partition store and API; injecting snapshots into the
- * page before scripts run and harvesting them after act is phase 2, since
- * it touches every pipeline buildDOM path days before the relaunch demo.
+ * Phase 2 injects the partition into the page before scripts run and
+ * harvests it back after tab perceive/act (see tab-runtime).
  */
 export async function setStoragePartition(
   profile: Profile,
@@ -347,6 +361,47 @@ export function getStoragePartition(profile: Profile, originInput: string): Stor
   const origin = normalizeOrigin(originInput);
   if (!origin) return null;
   return profile.storage[origin] ?? null;
+}
+
+/** Apply a harvested storage snapshot to its origin partition. */
+export function applyStorageHarvest(profile: Profile, harvest: StorageHarvest): void {
+  const origin = normalizeOrigin(harvest.origin);
+  if (!origin) return;
+  const snap = sanitizeStorageSnapshot(harvest);
+  profile.storage[origin] = { local: snap.local, session: snap.session, updatedAt: Date.now() };
+}
+
+// ─── Downloads shelf ─────────────────────────────────────────────────────────
+
+const MAX_DOWNLOADS = 100;
+const downloadKey = (profileId: string, downloadId: string) =>
+  `hollow:v2:download:${profileId}:${downloadId}`;
+
+/**
+ * Record a download on the profile shelf. Accepted bytes are stored
+ * under a reference key with the profile TTL; rejected downloads keep
+ * metadata only. The agent gets the record, never a raw path.
+ */
+export async function recordDownload(
+  profile: Profile,
+  record: DownloadRecord,
+  bytes?: Buffer,
+): Promise<DownloadRecord> {
+  if (record.status === 'ready' && bytes && bytes.length > 0) {
+    await storeSet(downloadKey(profile.profileId, record.id), bytes.toString('base64'), PROFILE_TTL);
+  }
+  profile.downloads.push(record);
+  if (profile.downloads.length > MAX_DOWNLOADS) {
+    profile.downloads = profile.downloads.slice(-MAX_DOWNLOADS);
+  }
+  await saveProfile(profile);
+  return record;
+}
+
+/** Internal: fetch quarantined bytes by reference. No public route. */
+export async function getDownloadBytes(profileId: string, downloadId: string): Promise<Buffer | null> {
+  const raw = await storeGet(downloadKey(profileId, downloadId));
+  return raw ? Buffer.from(raw, 'base64') : null;
 }
 
 // ─── Tabs ────────────────────────────────────────────────────────────────────
@@ -380,6 +435,7 @@ export async function createTab(
     formValues: {},
     chosenIds: [],
     stateVersion: 0,
+    idempotency: {},
     events: [{ type: 'created', detail: opts?.url ?? 'about:blank', at: now }],
     createdAt: now,
     updatedAt: now,
@@ -392,7 +448,12 @@ export async function getTab(tabId: string): Promise<Tab | null> {
   const raw = await storeGet(tabKey(tabId));
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as Tab;
+    const tab = JSON.parse(raw) as Tab;
+    tab.idempotency ??= {};
+    tab.formValues ??= {};
+    tab.chosenIds ??= [];
+    tab.events ??= [];
+    return tab;
   } catch {
     return null;
   }
@@ -402,6 +463,10 @@ export async function saveTab(tab: Tab): Promise<void> {
   tab.updatedAt = Date.now();
   if (tab.events.length > MAX_EVENTS) tab.events = tab.events.slice(-MAX_EVENTS);
   if (tab.chosenIds.length > MAX_CHOSEN) tab.chosenIds = tab.chosenIds.slice(-MAX_CHOSEN);
+  const idemKeys = Object.keys(tab.idempotency ?? {});
+  if (idemKeys.length > 20) {
+    for (const k of idemKeys.slice(0, idemKeys.length - 20)) delete tab.idempotency![k];
+  }
   await storeSet(tabKey(tab.tabId), JSON.stringify(tab), TAB_TTL);
 }
 
@@ -494,9 +559,9 @@ export function recordNavigation(
 // ─── Blip handler stub ───────────────────────────────────────────────────────
 
 /**
- * Tab status lifecycle. Phase 1 ships the state machine and event log;
+ * Tab status lifecycle. Phases 1 and 2 ship the state machine and event log;
  * the keeper tier that holds live sockets and drives these transitions
- * from real disconnects is a later phase. Until then transitions are
+ * from real disconnects is phase 3. Until then transitions are
  * driven explicitly (PATCH /api/v2/tabs/:id) so agents can build against
  * the contract: live -> blipping -> reconciling -> live. A blip that
  * recovers without state change may go blipping -> live directly.

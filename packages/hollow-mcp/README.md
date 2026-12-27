@@ -34,6 +34,12 @@ claude mcp add hollow -- npx -y hollow-mcp
 | `hollow_act` | Click, fill, navigate, scroll |
 | `hollow_session_get` | Check current session state |
 | `hollow_session_close` | End a session |
+| `hollow_tab_open` | Open a tab in a profile (creates profile on first use), optionally load a URL |
+| `hollow_tab_list` | List tabs in a profile |
+| `hollow_tab_close` | Close a tab, profile state survives |
+| `hollow_tab_perceive` | Perceive or navigate in a tab, cookies and storage restored |
+| `hollow_tab_act` | Act in a tab, including quarantined downloads when granted |
+| `hollow_tab_act_sequence` | Atomic multi-action sequence with idempotency key, reselect-and-submit |
 
 Bot-challenge pages come back with a named `challenge` flag and capped confidence, so the agent knows it is looking at a captcha, not content.
 

@@ -1,8 +1,9 @@
 /**
  * GET /api/v2/profiles/:profileId/downloads — downloads shelf.
- * Phase 1 design: files a tab downloads land here quarantined, type and
- * size checked, agent receives a reference, never raw path access.
- * Capture is phase 2; the shelf is empty until then.
+ * Files a tab downloads land here quarantined, type and size checked,
+ * agent receives reference metadata, never raw path access. Capture:
+ * tab act { type: "download", url | elementId } with the download
+ * capability granted, or clicking an anchor with a download attribute.
  */
 export const runtime = 'nodejs';
 export const maxDuration = 60;

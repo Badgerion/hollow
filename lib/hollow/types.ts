@@ -167,6 +167,26 @@ export interface StoredCookie {
   updatedAt: number;
 }
 
+// ─── Browser execution context (v2 profile/tab) ─────────────────────────────
+
+/** Profile settings applied to page execution for tab perceive/act. */
+export interface ExecutionSettings {
+  userAgent?: string;
+  locale?: string;
+  timezone?: string;
+  viewport?: { width: number; height: number };
+}
+
+/** localStorage/sessionStorage snapshot for one origin (level C). */
+export interface StorageSnapshot {
+  local: Record<string, string>;
+  session: Record<string, string>;
+}
+
+export interface StorageHarvest extends StorageSnapshot {
+  origin: string;
+}
+
 // ─── Session ─────────────────────────────────────────────────────────────────
 
 export interface SessionState {
@@ -208,6 +228,12 @@ export interface HollowPerceiveResult {
   /** Version of the session checkpoint this response persisted. Pass back
    * as expectedVersion on the next call to guard against stale state. */
   stateVersion: number;
+  /**
+   * Harvested browser storage, present only when the request supplied a
+   * storage snapshot (v2 tab path). Internal: tab runtime persists it to
+   * the profile partition and strips it from API responses.
+   */
+  storage?: StorageHarvest;
   elementCount: number;
   actionableCount: number;
   tokenEstimate: number;
@@ -238,6 +264,13 @@ export interface PerceiveRequest {
    * client-supplied cookies through.
    */
   cookies?: StoredCookie[];
+  /** Internal only: profile settings for tab execution (v2). */
+  settings?: ExecutionSettings;
+  /**
+   * Internal only: origin storage snapshot to inject before page scripts
+   * (v2 tab path). Presence (even empty) enables harvest in the result.
+   */
+  storage?: StorageSnapshot;
 }
 
 export interface ActAction {

@@ -17,7 +17,7 @@
 
 import { captureSetCookies, cookieHeaderForUrl, sanitizeJar } from './cookies';
 import { installSubresourceGuard, urlBlockReason, urlLiteralBlockReason } from './ssrf';
-import type { StoredCookie } from './types';
+import type { StoredCookie, ExecutionSettings } from './types';
 
 installSubresourceGuard();
 
@@ -39,6 +39,19 @@ const CHROME_HEADERS = {
   'Sec-Fetch-User': '?1',
   'Upgrade-Insecure-Requests': '1',
 };
+
+/** Profile settings (v2) override the default Chrome identity headers. */
+function settingsHeaders(settings?: ExecutionSettings): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (settings?.userAgent) out['User-Agent'] = settings.userAgent;
+  if (settings?.locale) {
+    const base = settings.locale.split('-')[0];
+    out['Accept-Language'] = base && base !== settings.locale
+      ? `${settings.locale},${base};q=0.9`
+      : `${settings.locale};q=0.9`;
+  }
+  return out;
+}
 
 // Minimal curl-style headers — some Cloudflare configs block the Chrome
 // fingerprint but allow plain bot-like requests through.
@@ -137,11 +150,12 @@ async function gotScrapingHop(
   url: string,
   headers: Record<string, string>,
   deadlineMs: number,
+  settings?: ExecutionSettings,
 ): Promise<HopResult> {
   const { gotScraping } = await import('got-scraping');
   const response = await gotScraping({
     url,
-    headers: { ...CHROME_HEADERS, ...headers },
+    headers: { ...CHROME_HEADERS, ...settingsHeaders(settings), ...headers },
     followRedirect: false,
     throwHttpErrors: false,
     timeout: { request: Math.max(1, deadlineMs) },
@@ -256,7 +270,7 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
  * attached to NetworkFetchError, so cookies set on an error response or a
  * redirect before a failure are not lost).
  */
-export async function fetchUrl(url: string, jar: StoredCookie[] = []): Promise<FetchResult> {
+export async function fetchUrl(url: string, jar: StoredCookie[] = [], settings?: ExecutionSettings): Promise<FetchResult> {
   const cookies = sanitizeJar(jar);
   const literalBlock = urlLiteralBlockReason(url);
   if (literalBlock) {
@@ -275,7 +289,7 @@ export async function fetchUrl(url: string, jar: StoredCookie[] = []): Promise<F
   let jarAfterGotFailure = cookies;
   try {
     if (proxyConfigured) throw new Error('proxy configured, skipping got-scraping');
-    const result = await fetchWithCookies(url, cookies, gotScrapingHop, true);
+    const result = await fetchWithCookies(url, cookies, (u, h, d) => gotScrapingHop(u, h, d, settings), true);
     return await validateAndRetry(result, url);
   } catch (err) {
     // Terminal HTTP outcomes (WAF block, HTTP error, redirect loop) and
@@ -287,6 +301,6 @@ export async function fetchUrl(url: string, jar: StoredCookie[] = []): Promise<F
     // any cookies captured before it failed.
   }
 
-  const result = await fetchWithCookies(url, jarAfterGotFailure, nativeHop(CHROME_HEADERS), false);
+  const result = await fetchWithCookies(url, jarAfterGotFailure, nativeHop({ ...CHROME_HEADERS, ...settingsHeaders(settings) }), false);
   return validateAndRetry(result, url);
 }

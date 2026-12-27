@@ -2,7 +2,8 @@
  * Origin-partitioned browser storage snapshots (continuity level C store).
  * GET ?origin=https://example.com — read one partition.
  * PUT { origin, local, session } — store a snapshot under its origin.
- * Phase 1 ships the store; page injection/harvest is phase 2.
+ * Tab perceive/act injects the partition before page scripts run and
+ * harvests it back after (level C). Values are never logged.
  */
 export const runtime = 'nodejs';
 export const maxDuration = 60;
