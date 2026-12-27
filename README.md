@@ -362,7 +362,7 @@ Chrome share one cookie jar.
   regions are hatched opaque, fonts are a bitmap approximation, and
   text height is estimated and overlapping rows are
   reflowed for legibility (counted in `X-Hollow-Estimated-Boxes`). Read-only: no page fetch, no page JS
-  re-run, no `stateVersion` bump; cached by `stateVersion`, viewport
+  re-run, no `stateVersion` bump; cached in memory by `stateVersion`, viewport
   crop at the tab scroll position by default, full page capped at
   4000px. Heavy pages render the pruned layout; structure-only pages
   render an ID-ordered list with no fake geometry. The map stays

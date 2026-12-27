@@ -198,6 +198,35 @@ const LANDMARK_TAGS = new Set([
   'form', 'table', 'ul', 'ol', 'dialog',
 ]);
 
+
+/** Text length covered by actionable descendants (no double count). */
+function actionableTextLength(node: ElementLayout): number {
+  let total = 0;
+  const walk = (n: ElementLayout) => {
+    for (const child of n.children) {
+      if (child.isActionable && child.id !== null) {
+        total += (child.text ?? '').replace(/\s+/g, ' ').trim().length;
+      } else {
+        walk(child);
+      }
+    }
+  };
+  walk(node);
+  return total;
+}
+
+/**
+ * A full-text container (td, li, p) whose words mostly belong to
+ * actionable descendants must not draw the text itself: it would
+ * land at the container position, swallow the links, and lose the
+ * badge gutter. The actionable descendants draw their own labels.
+ */
+function containerTextIsActionable(node: ElementLayout, fullText: string): boolean {
+  if (node.isActionable) return false;
+  const len = fullText.replace(/\s+/g, ' ').trim().length;
+  return len > 0 && actionableTextLength(node) >= len * 0.6;
+}
+
 function flatten(roots: ElementLayout[]): FlatNode[] {
   const out: FlatNode[] = [];
   let order = 0;
@@ -284,7 +313,10 @@ function renderRepresentation(args: RenderArgs): Omit<ScreenshotResult, 'cacheHi
       const fs = Math.max(1, Math.min(4, Math.round((fontPx * scale) / 9)));
       let text = '';
       if (node.tag === 'input') text = node.value || node.placeholder || node.name || '';
-      else if (FULL_TEXT_TAGS.has(node.tag) && el) text = getVisibleText(el, true) || node.text;
+      else if (FULL_TEXT_TAGS.has(node.tag) && el) {
+        text = getVisibleText(el, true) || node.text;
+        if (containerTextIsActionable(node, text)) text = '';
+      }
       else text = node.text;
       text = text.replace(/\s+/g, ' ').trim();
       if (f.effW <= 0 && (text || node.isActionable)) {
@@ -476,6 +508,7 @@ function renderRepresentation(args: RenderArgs): Omit<ScreenshotResult, 'cacheHi
       text = node.value || node.placeholder || node.text;
     } else if (FULL_TEXT_TAGS.has(node.tag) && el) {
       text = getVisibleText(el, true) || node.text;
+      if (containerTextIsActionable(node, text)) return;
       // Descendants of a full-text node would repeat the same words.
       const mark = (n: ElementLayout) => {
         for (const child of n.children) {
