@@ -177,8 +177,9 @@ async function fetchWithCookies(
       result = await hop(currentUrl, headers, deadline - Date.now());
     } catch (err) {
       if (err instanceof NetworkFetchError) throw err;
-      const message = err instanceof Error ? err.message : String(err);
-      throw new NetworkFetchError('fetch_failed', undefined, `Fetch failed: ${message}`, cookies);
+      // Generic message: transport detail (addresses, ports, resolver
+      // text) stays out of API responses.
+      throw new NetworkFetchError('fetch_failed', undefined, 'Fetch failed', cookies);
     }
 
     cookies = captureSetCookies(cookies, result.setCookies, currentUrl);

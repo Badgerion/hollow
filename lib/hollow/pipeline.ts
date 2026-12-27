@@ -539,7 +539,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           const isWAF = fetchErr.code === 'waf_block';
           const payload = isWAF
             ? { error: 'waf_block', message: 'WAF blocked the request', tier: 'partial' as const, route: 'pwa_relay_candidate' }
-            : { error: 'fetch_failed', status: fetchErr.statusCode, message: `Site returned HTTP ${fetchErr.statusCode}`, tier: 'partial' as const };
+            : { error: 'fetch_failed', status: fetchErr.statusCode, message: fetchErr.statusCode !== undefined ? `Site returned HTTP ${fetchErr.statusCode}` : fetchErr.message, tier: 'partial' as const };
           emit.emit(sessionId, 'log_entry', { tag: 'ERR', message: payload.message, timestamp: now() });
           emit.emit(sessionId, 'tier', { tier: 'partial' });
           const wrapped = new Error(payload.message) as Error & { hollowNetworkPayload: typeof payload };
@@ -565,7 +565,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           const isWAF = fetchErr.code === 'waf_block';
           const payload = isWAF
             ? { error: 'waf_block', message: 'WAF blocked the request', tier: 'partial' as const, route: 'pwa_relay_candidate' }
-            : { error: 'fetch_failed', status: fetchErr.statusCode, message: `Site returned HTTP ${fetchErr.statusCode}`, tier: 'partial' as const };
+            : { error: 'fetch_failed', status: fetchErr.statusCode, message: fetchErr.statusCode !== undefined ? `Site returned HTTP ${fetchErr.statusCode}` : fetchErr.message, tier: 'partial' as const };
           emit.emit(sessionId, 'log_entry', { tag: 'ERR', message: payload.message, timestamp: now() });
           emit.emit(sessionId, 'tier', { tier: 'partial' });
           const wrapped = new Error(payload.message) as Error & { hollowNetworkPayload: typeof payload };
