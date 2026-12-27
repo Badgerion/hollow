@@ -292,10 +292,11 @@ function renderRepresentation(args: RenderArgs): Omit<ScreenshotResult, 'cacheHi
           Math.max(48, textWidth(text, fs) / scale + 24));
         f.estimated = true;
       }
-      if (text && f.effW > 0) {
-        const lines = wrapText(text, f.effW * scale - 8, fs).length;
+      if (text && f.effW > 0 && (FULL_TEXT_TAGS.has(node.tag) || node.isActionable)) {
+        const wrapped = wrapText(text, f.effW * scale - 8, fs).length;
+        const lines = Math.min(wrapped, node.isActionable ? 6 : 12);
         const needed = (lines * 9 * fs + 4) / scale;
-        if (f.effH < needed && node.height <= 0) {
+        if (f.effH < needed) {
           f.effH = needed;
           f.estimated = true;
         }
@@ -306,26 +307,51 @@ function renderRepresentation(args: RenderArgs): Omit<ScreenshotResult, 'cacheHi
       }
       if (f.estimated) estimatedBoxes++;
     }
-    // Reflow: collapsed siblings (layout height 0, estimated height
-    // above zero) push later siblings and their subtrees down.
-    const reflow = (node: ElementLayout, inheritedShift: number) => {
-      let siblingShift = 0;
+    // Reflow for legibility: pruned layout often gives rows tiny or
+    // zero heights with siblings stacked on the same y. In-flow
+    // siblings whose x ranges overlap are pushed below the previous
+    // sibling subtree extent; side-by-side siblings (disjoint x)
+    // keep their positions. Absolute/fixed overlays never move.
+    // Map coordinates stay untouched; the header labels the render
+    // as reflowed when this changes anything.
+    const isPositioned = (f: FlatNode): boolean => {
+      if (f.fixed) return true;
+      const pos = f.el ? args.stylesFor(f.el)?.position : undefined;
+      return pos === 'absolute' || pos === 'fixed';
+    };
+    const reflowChildren = (node: ElementLayout, inheritedShift: number): number => {
+      let extent = -Infinity;
+      const placed: { x: number; w: number; bottom: number }[] = [];
       for (const child of node.children) {
         const f = flatByNode.get(child);
         if (!f) continue;
-        f.effY = child.y + inheritedShift + siblingShift;
-        reflow(child, inheritedShift + siblingShift);
-        if (child.height <= 0 && f.effH > 0 && f.estimated) siblingShift += f.effH;
+        let shift = inheritedShift;
+        if (!isPositioned(f) && f.effW > 0) {
+          for (const p of placed) {
+            const overlap = Math.min(f.effX + f.effW, p.x + p.w) -
+              Math.max(f.effX, p.x);
+            if (overlap > Math.min(f.effW, p.w) * 0.5) {
+              shift = Math.max(shift, p.bottom - child.y);
+            }
+          }
+        }
+        f.effY = child.y + shift;
+        const childExtent = reflowChildren(child, shift);
+        const bottom = Math.max(f.effY + f.effH, childExtent);
+        if (!isPositioned(f) && f.effW > 0 && f.effH > 0) {
+          placed.push({ x: f.effX, w: f.effW, bottom });
+        }
+        extent = Math.max(extent, bottom);
       }
+      return extent;
     };
-    let rootShift = 0;
-    for (const root of args.roots) {
-      const f = flatByNode.get(root);
-      if (!f) continue;
-      f.effY = root.y + rootShift;
-      reflow(root, rootShift);
-      if (root.height <= 0 && f.effH > 0 && f.estimated) rootShift += f.effH;
-    }
+    const rootNode = {
+      children: args.roots,
+    } as unknown as ElementLayout;
+    reflowChildren(rootNode, 0);
+    estimatedBoxes = flat.filter(f =>
+      f.effY !== f.node.y || f.effH !== f.node.height ||
+      f.effW !== f.node.width).length;
   }
   const boxed = flat.filter(f => f.node.hasLayout && f.effW > 0 && f.effH > 0);
   const contentHeight = boxed.reduce((m, f) => Math.max(m, f.effY + f.effH), 0);
@@ -568,7 +594,7 @@ function renderRepresentation(args: RenderArgs): Omit<ScreenshotResult, 'cacheHi
     : args.pruned
       ? 'pruned layout, coordinates approximate'
       : 'spatial layout') +
-    (estimatedBoxes > 0 ? ', text height estimated' : '');
+    (estimatedBoxes > 0 ? ', reflowed for legibility' : '');
   const sub = `${args.url}  v${args.stateVersion}  tier:${args.tier}  ${kind}` +
     (args.fullPage ? '  full page' : `  viewport y:${cropY}`);
   canvas.drawText(8, HEADER_H - 13, truncateToWidth(sub, args.outWidth - 16, 1),

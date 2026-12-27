@@ -360,8 +360,8 @@ Chrome share one cookie jar.
   metadata, and `X-Hollow-Render` response header: hollow has no
   pixels, so images are labeled placeholders, canvas/video/iframe
   regions are hatched opaque, fonts are a bitmap approximation, and
-  collapsed text height is estimated (counted in
-  `X-Hollow-Estimated-Boxes`). Read-only: no page fetch, no page JS
+  text height is estimated and overlapping rows are
+  reflowed for legibility (counted in `X-Hollow-Estimated-Boxes`). Read-only: no page fetch, no page JS
   re-run, no `stateVersion` bump; cached by `stateVersion`, viewport
   crop at the tab scroll position by default, full page capped at
   4000px. Heavy pages render the pruned layout; structure-only pages
