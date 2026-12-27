@@ -1,0 +1,516 @@
+/**
+ * Hollow v2 browser layer, rebuild phase 1 (Dec 26, 2026).
+ *
+ * Profile over Tab over ephemeral page execution. The profile is the
+ * durable browser identity (cookie jar, storage partitions, history,
+ * downloads shelf, permissions, settings). A tab is the unit of
+ * continuity (navigation stack, page state, capability scope, status).
+ * Page execution stays the v1 perceive/act pipeline: each tab is backed
+ * by a v1 session whose ID equals the tab ID, so v1 behavior, versioning
+ * (stateVersion / expectedVersion) and the cookie jar are reused, not
+ * forked. v1 endpoints are untouched and keep working.
+ *
+ * Walls enforced here:
+ * - Identity: profiles never share jars, storage, history, or downloads.
+ *   Profile and tab IDs are UUID bearer capabilities, like session IDs.
+ * - Origin: storage partitions and permissions are keyed by origin.
+ * - Capability: per-tab grants, script injection denied by default.
+ * - Resource: caps on history, storage, events; SSRF and rate limits
+ *   stay in the v1 pipeline and routes.
+ *
+ * Cookie values are credentials: stored in the profile record, never
+ * logged, never returned by any public view.
+ */
+
+import { randomUUID } from 'crypto';
+import type { StoredCookie } from './types';
+import { sanitizeJar, mergeCookies } from './cookies';
+import { getRedis, redisUsable } from './redis';
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+export interface ProfileSettings {
+  userAgent?: string;
+  locale?: string;
+  timezone?: string;
+  viewport?: { width: number; height: number };
+}
+
+export interface OriginPermissions {
+  download?: boolean;
+  submit?: boolean;
+  clipboard?: boolean;
+  notifications?: boolean;
+}
+
+export interface HistoryEntry {
+  tabId: string;
+  url: string;
+  title?: string;
+  transition: 'navigate' | 'act' | 'back' | 'forward' | 'reload';
+  at: number;
+}
+
+export interface StoragePartition {
+  local: Record<string, string>;
+  session: Record<string, string>;
+  updatedAt: number;
+}
+
+export interface DownloadRecord {
+  id: string;
+  tabId: string;
+  url: string;
+  filename?: string;
+  contentType?: string;
+  bytes?: number;
+  status: 'quarantined' | 'ready' | 'rejected';
+  at: number;
+}
+
+export interface Profile {
+  profileId: string;
+  settings: ProfileSettings;
+  /** Profile-scoped cookie jar. Values never leave the server. */
+  cookies: StoredCookie[];
+  /** Origin-partitioned browser storage snapshots (level C store). */
+  storage: Record<string, StoragePartition>;
+  permissions: Record<string, OriginPermissions>;
+  history: HistoryEntry[];
+  /** Downloads shelf. Phase 1 is design plus empty shelf; capture is phase 2. */
+  downloads: DownloadRecord[];
+  createdAt: number;
+  updatedAt: number;
+  version: number;
+}
+
+export type TabStatus = 'live' | 'blipping' | 'reconciling';
+
+export interface TabCapabilities {
+  navigate: boolean;
+  fill: boolean;
+  submit: boolean;
+  download: boolean;
+  /** Script injection into the page. Denied unless explicitly granted. */
+  script: boolean;
+}
+
+export const DEFAULT_CAPABILITIES: TabCapabilities = {
+  navigate: true,
+  fill: true,
+  submit: true,
+  download: false,
+  script: false,
+};
+
+export interface TabEvent {
+  type: 'status' | 'navigate' | 'capability-denied' | 'created';
+  detail: string;
+  at: number;
+}
+
+export interface Tab {
+  tabId: string;
+  profileId: string;
+  /** Backing v1 session ID. Equal to tabId by construction. */
+  sessionId: string;
+  status: TabStatus;
+  capabilities: TabCapabilities;
+  /** Navigation stack; stackIndex points at the current entry. */
+  stack: string[];
+  stackIndex: number;
+  currentUrl: string | null;
+  title?: string;
+  /** Form values by elementId. Password values are never stored. */
+  formValues: Record<string, { value: string; at: number }>;
+  /** Chosen element IDs (level E raw material), newest last, capped. */
+  chosenIds: { elementId: number; action: string; url: string | null; at: number }[];
+  /** Last stateVersion acknowledged by the backing session checkpoint. */
+  stateVersion: number;
+  events: TabEvent[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export class CapabilityDeniedError extends Error {
+  readonly code = 'capability_denied';
+  constructor(readonly capability: keyof TabCapabilities) {
+    super(`Tab capability denied: ${capability}. Grant it on the tab to allow this action.`);
+    this.name = 'CapabilityDeniedError';
+  }
+}
+
+// ─── Store ───────────────────────────────────────────────────────────────────
+
+const PROFILE_TTL = parseInt(process.env.HOLLOW_PROFILE_TTL_SECONDS ?? `${30 * 24 * 3600}`, 10);
+const TAB_TTL = parseInt(process.env.HOLLOW_TAB_TTL_SECONDS ?? `${7 * 24 * 3600}`, 10);
+const MAX_HISTORY = 500;
+const MAX_EVENTS = 50;
+const MAX_CHOSEN = 100;
+const MAX_STORAGE_KEYS = 200;
+const MAX_STORAGE_VALUE_BYTES = 8192;
+
+const g = global as typeof globalThis & { __hollowBrowserMem?: Map<string, string> };
+if (!g.__hollowBrowserMem) g.__hollowBrowserMem = new Map<string, string>();
+const mem = g.__hollowBrowserMem;
+
+async function storeGet(key: string): Promise<string | null> {
+  if (!redisUsable()) return mem.get(key) ?? null;
+  try {
+    const v = await getRedis().get<string>(key);
+    if (v) return typeof v === 'string' ? v : JSON.stringify(v);
+    return mem.get(key) ?? null;
+  } catch {
+    return mem.get(key) ?? null;
+  }
+}
+
+async function storeSet(key: string, value: string, ttl: number): Promise<void> {
+  mem.set(key, value);
+  if (!redisUsable()) return;
+  await getRedis().set(key, value, { ex: ttl });
+}
+
+async function storeDelete(key: string): Promise<void> {
+  mem.delete(key);
+  if (!redisUsable()) return;
+  try { await getRedis().del(key); } catch { /* mem copy already gone */ }
+}
+
+async function storeKeys(pattern: string): Promise<string[]> {
+  const prefix = pattern.replace(/\*$/, '');
+  const fromMem = [...mem.keys()].filter(k => k.startsWith(prefix));
+  if (!redisUsable()) return fromMem;
+  try {
+    const fromRedis = await getRedis().keys(pattern);
+    return [...new Set([...fromRedis, ...fromMem])];
+  } catch {
+    return fromMem;
+  }
+}
+
+const profileKey = (id: string) => `hollow:v2:profile:${id}`;
+const tabKey = (id: string) => `hollow:v2:tab:${id}`;
+
+// ─── Profiles ────────────────────────────────────────────────────────────────
+
+export function validateSettings(input: unknown): ProfileSettings {
+  if (!input || typeof input !== 'object') return {};
+  const s = input as Record<string, unknown>;
+  const out: ProfileSettings = {};
+  if (typeof s.userAgent === 'string' && s.userAgent.length <= 512) out.userAgent = s.userAgent;
+  if (typeof s.locale === 'string' && /^[a-zA-Z-]{2,35}$/.test(s.locale)) out.locale = s.locale;
+  if (typeof s.timezone === 'string' && s.timezone.length <= 64) out.timezone = s.timezone;
+  const vp = s.viewport as { width?: unknown; height?: unknown } | undefined;
+  if (vp && Number.isFinite(vp.width) && Number.isFinite(vp.height)) {
+    const width = Math.round(vp.width as number);
+    const height = Math.round(vp.height as number);
+    if (width >= 240 && width <= 7680 && height >= 240 && height <= 7680) {
+      out.viewport = { width, height };
+    }
+  }
+  return out;
+}
+
+export async function createProfile(settings?: unknown): Promise<Profile> {
+  const now = Date.now();
+  const profile: Profile = {
+    profileId: randomUUID(),
+    settings: validateSettings(settings),
+    cookies: [],
+    storage: {},
+    permissions: {},
+    history: [],
+    downloads: [],
+    createdAt: now,
+    updatedAt: now,
+    version: 1,
+  };
+  await saveProfile(profile);
+  return profile;
+}
+
+export async function getProfile(profileId: string): Promise<Profile | null> {
+  const raw = await storeGet(profileKey(profileId));
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Profile;
+    p.cookies = sanitizeJar(p.cookies);
+    p.storage ??= {};
+    p.permissions ??= {};
+    p.history ??= [];
+    p.downloads ??= [];
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveProfile(profile: Profile): Promise<void> {
+  profile.updatedAt = Date.now();
+  profile.version = (profile.version ?? 0) + 1;
+  profile.cookies = sanitizeJar(profile.cookies);
+  if (profile.history.length > MAX_HISTORY) {
+    profile.history = profile.history.slice(-MAX_HISTORY);
+  }
+  await storeSet(profileKey(profile.profileId), JSON.stringify(profile), PROFILE_TTL);
+}
+
+/** Merge a session jar back into the profile jar after a tab action. */
+export async function syncJarIntoProfile(
+  profile: Profile,
+  sessionCookies: StoredCookie[] | undefined,
+  url: string,
+): Promise<Profile> {
+  if (sessionCookies && sessionCookies.length > 0) {
+    profile.cookies = mergeCookies(sanitizeJar(profile.cookies), sanitizeJar(sessionCookies), url);
+  }
+  await saveProfile(profile);
+  return profile;
+}
+
+export function appendHistory(profile: Profile, entry: HistoryEntry): void {
+  const last = profile.history[profile.history.length - 1];
+  if (last && last.tabId === entry.tabId && last.url === entry.url && entry.transition === 'reload') return;
+  profile.history.push(entry);
+  if (profile.history.length > MAX_HISTORY) {
+    profile.history = profile.history.slice(-MAX_HISTORY);
+  }
+}
+
+/** Public profile view. Cookie values and storage values never leave. */
+export function publicProfile(p: Profile) {
+  return {
+    profileId: p.profileId,
+    settings: p.settings,
+    permissions: p.permissions,
+    cookieCount: p.cookies.length,
+    cookieDomains: [...new Set(p.cookies.map(c => c.domain))].sort(),
+    storageOrigins: Object.keys(p.storage).sort(),
+    historyCount: p.history.length,
+    downloadCount: p.downloads.length,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    version: p.version,
+  };
+}
+
+// ─── Storage partitions (level C store) ──────────────────────────────────────
+
+export function normalizeOrigin(input: string): string | null {
+  try {
+    const u = new URL(input);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeStorageRecord(input: unknown): Record<string, string> | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.length > MAX_STORAGE_KEYS) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (typeof v !== 'string') return null;
+    if (k.length > 512 || Buffer.byteLength(v, 'utf8') > MAX_STORAGE_VALUE_BYTES) return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Store a localStorage/sessionStorage snapshot under its origin partition.
+ * Phase 1 ships the partition store and API; injecting snapshots into the
+ * page before scripts run and harvesting them after act is phase 2, since
+ * it touches every pipeline buildDOM path days before the relaunch demo.
+ */
+export async function setStoragePartition(
+  profile: Profile,
+  originInput: string,
+  local: unknown,
+  session: unknown,
+): Promise<StoragePartition | null> {
+  const origin = normalizeOrigin(originInput);
+  if (!origin) return null;
+  const localRec = sanitizeStorageRecord(local ?? {});
+  const sessionRec = sanitizeStorageRecord(session ?? {});
+  if (!localRec || !sessionRec) return null;
+  const partition: StoragePartition = { local: localRec, session: sessionRec, updatedAt: Date.now() };
+  profile.storage[origin] = partition;
+  await saveProfile(profile);
+  return partition;
+}
+
+export function getStoragePartition(profile: Profile, originInput: string): StoragePartition | null {
+  const origin = normalizeOrigin(originInput);
+  if (!origin) return null;
+  return profile.storage[origin] ?? null;
+}
+
+// ─── Tabs ────────────────────────────────────────────────────────────────────
+
+export function sanitizeCapabilities(input: unknown): TabCapabilities {
+  const caps = { ...DEFAULT_CAPABILITIES };
+  if (input && typeof input === 'object') {
+    const c = input as Record<string, unknown>;
+    for (const k of Object.keys(caps) as (keyof TabCapabilities)[]) {
+      if (typeof c[k] === 'boolean') caps[k] = c[k] as boolean;
+    }
+  }
+  return caps;
+}
+
+export async function createTab(
+  profileId: string,
+  opts?: { url?: string; capabilities?: unknown },
+): Promise<Tab> {
+  const now = Date.now();
+  const tabId = randomUUID();
+  const tab: Tab = {
+    tabId,
+    profileId,
+    sessionId: tabId,
+    status: 'live',
+    capabilities: sanitizeCapabilities(opts?.capabilities),
+    stack: opts?.url ? [opts.url] : [],
+    stackIndex: opts?.url ? 0 : -1,
+    currentUrl: opts?.url ?? null,
+    formValues: {},
+    chosenIds: [],
+    stateVersion: 0,
+    events: [{ type: 'created', detail: opts?.url ?? 'about:blank', at: now }],
+    createdAt: now,
+    updatedAt: now,
+  };
+  await saveTab(tab);
+  return tab;
+}
+
+export async function getTab(tabId: string): Promise<Tab | null> {
+  const raw = await storeGet(tabKey(tabId));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as Tab;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveTab(tab: Tab): Promise<void> {
+  tab.updatedAt = Date.now();
+  if (tab.events.length > MAX_EVENTS) tab.events = tab.events.slice(-MAX_EVENTS);
+  if (tab.chosenIds.length > MAX_CHOSEN) tab.chosenIds = tab.chosenIds.slice(-MAX_CHOSEN);
+  await storeSet(tabKey(tab.tabId), JSON.stringify(tab), TAB_TTL);
+}
+
+export async function deleteTab(tabId: string): Promise<void> {
+  await storeDelete(tabKey(tabId));
+}
+
+export async function listTabs(profileId: string): Promise<Tab[]> {
+  const keys = await storeKeys('hollow:v2:tab:*');
+  const tabs: Tab[] = [];
+  for (const k of keys.slice(0, 500)) {
+    const raw = await storeGet(k);
+    if (!raw) continue;
+    try {
+      const t = JSON.parse(raw) as Tab;
+      if (t.profileId === profileId) tabs.push(t);
+    } catch { /* skip corrupt */ }
+  }
+  return tabs.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function publicTab(t: Tab) {
+  return {
+    tabId: t.tabId,
+    profileId: t.profileId,
+    sessionId: `sess:${t.sessionId}`,
+    status: t.status,
+    capabilities: t.capabilities,
+    currentUrl: t.currentUrl,
+    title: t.title ?? null,
+    stack: t.stack,
+    stackIndex: t.stackIndex,
+    canGoBack: t.stackIndex > 0,
+    canGoForward: t.stackIndex >= 0 && t.stackIndex < t.stack.length - 1,
+    formValues: t.formValues,
+    chosenIds: t.chosenIds,
+    stateVersion: t.stateVersion,
+    events: t.events,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  };
+}
+
+// ─── Capability wall ─────────────────────────────────────────────────────────
+
+export function assertCapability(tab: Tab, capability: keyof TabCapabilities): void {
+  if (!tab.capabilities[capability]) throw new CapabilityDeniedError(capability);
+}
+
+/** Map an act action type to the capability it requires. */
+export function capabilityForAction(actionType: string): keyof TabCapabilities | null {
+  switch (actionType) {
+    case 'navigate': case 'back': case 'forward': return 'navigate';
+    case 'fill': return 'fill';
+    case 'click': case 'select': case 'scroll': case 'hover': return 'submit';
+    case 'download': return 'download';
+    case 'script': case 'evaluate': return 'script';
+    default: return null;
+  }
+}
+
+// ─── Navigation stack ────────────────────────────────────────────────────────
+
+/** Record a navigation on the tab. Returns the history transition. */
+export function recordNavigation(
+  tab: Tab,
+  url: string,
+  title?: string,
+): HistoryEntry['transition'] {
+  let transition: HistoryEntry['transition'] = 'navigate';
+  if (tab.currentUrl === url) {
+    transition = 'reload';
+  } else if (tab.stackIndex > 0 && tab.stack[tab.stackIndex - 1] === url) {
+    tab.stackIndex -= 1;
+    transition = 'back';
+  } else if (tab.stackIndex < tab.stack.length - 1 && tab.stack[tab.stackIndex + 1] === url) {
+    tab.stackIndex += 1;
+    transition = 'forward';
+  } else {
+    tab.stack = tab.stack.slice(0, tab.stackIndex + 1);
+    tab.stack.push(url);
+    tab.stackIndex = tab.stack.length - 1;
+  }
+  tab.currentUrl = url;
+  if (title) tab.title = title;
+  tab.events.push({ type: 'navigate', detail: url, at: Date.now() });
+  return transition;
+}
+
+// ─── Blip handler stub ───────────────────────────────────────────────────────
+
+/**
+ * Tab status lifecycle. Phase 1 ships the state machine and event log;
+ * the keeper tier that holds live sockets and drives these transitions
+ * from real disconnects is a later phase. Until then transitions are
+ * driven explicitly (PATCH /api/v2/tabs/:id) so agents can build against
+ * the contract: live -> blipping -> reconciling -> live. A blip that
+ * recovers without state change may go blipping -> live directly.
+ */
+const STATUS_TRANSITIONS: Record<TabStatus, TabStatus[]> = {
+  live: ['blipping'],
+  blipping: ['reconciling', 'live'],
+  reconciling: ['live', 'blipping'],
+};
+
+export function transitionStatus(tab: Tab, to: TabStatus): boolean {
+  if (tab.status === to) return true;
+  if (!STATUS_TRANSITIONS[tab.status].includes(to)) return false;
+  tab.events.push({ type: 'status', detail: `${tab.status} -> ${to}`, at: Date.now() });
+  tab.status = to;
+  return true;
+}

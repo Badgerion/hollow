@@ -295,6 +295,63 @@ returned in API responses. `GET /api/search` accepts an optional
 
 `stateId` is the Hydra inlet — an optional hook for injecting cookies, auth tokens, and localStorage before the pipeline runs. Hydrated cookies merge into the session jar before the fetch, and the updated jar is dehydrated back after it.
 
+### V2 browser layer: profiles and tabs (rebuild phase 1)
+
+Hollow is being rebuilt to be structured like a real browser: Profile
+over Tab over ephemeral page execution. V2 is additive. Every v1
+endpoint above keeps working unchanged, and a v1 session maps to an
+ephemeral default profile whose cookie jar stays session-scoped, so
+anonymous v1 callers never share cookies with each other. In v2 the jar
+is profile-scoped and shared by that profile's tabs, the way tabs in
+Chrome share one cookie jar.
+
+- **POST /api/v2/profiles** `{ settings?: { userAgent, locale, timezone, viewport } }`
+  creates a profile. The profileId is a bearer capability, like a
+  session ID. Settings are stored and validated in phase 1; applying
+  them to page execution is phase 2.
+- **GET /api/v2/profiles/:profileId** public view: settings, permissions,
+  cookie count and domains (never values), storage origins, counts.
+- **PATCH /api/v2/profiles/:profileId** update settings and per-origin
+  permissions (`download`, `submit`, `clipboard`, `notifications`).
+- **GET /api/v2/profiles/:profileId/history** navigation history across
+  tabs, newest first. `?tabId=` filters, `?limit=` caps.
+- **GET/PUT /api/v2/profiles/:profileId/storage** origin-partitioned
+  localStorage/sessionStorage snapshots (continuity level C store).
+  Phase 1 ships the partition store; injecting snapshots into the page
+  before scripts run and harvesting after act is phase 2.
+- **GET /api/v2/profiles/:profileId/downloads** downloads shelf. Design:
+  files land quarantined, type and size checked, the agent gets a
+  reference, never raw path access. Capture is phase 2; shelf is empty
+  until then.
+- **POST /api/v2/tabs** `{ profileId, url?, capabilities? }` opens a tab.
+  Capabilities are per-tab grants: `navigate`, `fill`, `submit` default
+  on; `download` and `script` (script injection) default off and are
+  enforced with 403 `capability_denied`. Creating a tab does not fetch.
+- **GET /api/v2/tabs?profileId=...** list tabs. **GET/PATCH/DELETE
+  /api/v2/tabs/:tabId** read state, update grants or status, close tab.
+  Tab state carries navigation stack with back/forward, current URL and
+  title, form values (passwords never stored), chosen element IDs, and
+  `stateVersion`.
+- **POST /api/v2/tabs/:tabId/perceive** `{ url?, expectedVersion? }` and
+  **POST /api/v2/tabs/:tabId/act** `{ action, expectedVersion? }` run the
+  same pipeline as v1, with the profile jar merged in before and back
+  after, stack and history updated. Act adds `back` and `forward`.
+  The `expectedVersion` contract is identical to v1: mismatch is 409
+  with `currentVersion`.
+- **GET /api/v2/tabs/:tabId/history** and **/events**: per-tab history
+  and event log.
+
+Tab status follows the connection-blip lifecycle, `live -> blipping ->
+reconciling -> live`, treating a dropped live connection like a Wi-Fi
+disconnect rather than a failure. Phase 1 ships the state machine and
+event log, driven explicitly via PATCH; the keeper tier that holds live
+sockets and drives transitions from real disconnects is a later phase.
+
+Migration: nothing to migrate. V1 sessions keep working as ephemeral
+default-profile tabs. New integrations should create a profile, open
+tabs, and perceive/act in tabs so cookies, history, and state survive
+across sites and interruptions.
+
 ---
 
 ## Deploy your own

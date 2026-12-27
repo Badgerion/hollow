@@ -15,7 +15,8 @@
     "calibrate": "tsx scripts/calibrate.ts",
     "test:cookies": "tsx scripts/test-cookies.ts",
     "test:ssrf": "tsx scripts/test-ssrf.ts",
-    "test:session": "tsx scripts/test-session-version.ts"
+    "test:session": "tsx scripts/test-session-version.ts",
+    "test:browser": "tsx scripts/test-browser.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
