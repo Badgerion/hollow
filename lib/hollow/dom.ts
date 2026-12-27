@@ -87,6 +87,28 @@ export const SSR_RICH_ACTIONABLE = 15;
 const VIEWPORT_WIDTH = parseInt(process.env.HOLLOW_VIEWPORT_WIDTH ?? '1280', 10);
 const VIEWPORT_HEIGHT = parseInt(process.env.HOLLOW_VIEWPORT_HEIGHT ?? '800', 10);
 
+// All Happy DOM windows can share the same input prototype. The shared
+// click hook must never capture a particular page or another page's hook.
+type ChooserInput = {
+  type?: string; accept?: string; multiple?: boolean; disabled?: boolean;
+  getAttribute?: (name: string) => string | null;
+  __hollowChooserAt?: number;
+} & { ownerDocument?: object | null };
+type ChooserHandlers = WeakMap<object, (el: ChooserInput) => void>;
+const chooserKey = Symbol.for('hollow.chooserHandlers.v1');
+
+function getChooserHandlers(proto: { click: (this: ChooserInput) => void; [chooserKey]?: ChooserHandlers }): ChooserHandlers {
+  if (Object.prototype.hasOwnProperty.call(proto, chooserKey)) return proto[chooserKey]!;
+  const handlers: ChooserHandlers = new WeakMap();
+  const original = proto.click;
+  proto.click = function (this: ChooserInput) {
+    if (this.ownerDocument) handlers.get(this.ownerDocument)?.(this);
+    return original.call(this);
+  };
+  Object.defineProperty(proto, chooserKey, { value: handlers });
+  return handlers;
+}
+
 export async function buildDOM(html: string, url: string, options: BuildDOMOptions = {}): Promise<DOMResult> {
   const vitality = createVitalityMonitor();
 
@@ -382,11 +404,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // dispatches a click event on the input without calling click().
   // Disabled inputs never open a chooser. A timestamp mark dedupes
   // the two paths for one activation.
-  const recordChooser = (el: {
-    type?: string; accept?: string; multiple?: boolean; disabled?: boolean;
-    getAttribute?: (name: string) => string | null;
-    __hollowChooserAt?: number;
-  }) => {
+  const recordChooser = (el: ChooserInput) => {
     if ((el.type ?? '').toLowerCase() !== 'file' || el.disabled) return;
     const now = Date.now();
     if (el.__hollowChooserAt && now - el.__hollowChooserAt < 100) return;
@@ -572,11 +590,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
 
     const InputCtor = win.HTMLInputElement;
     if (InputCtor?.prototype?.click) {
-      const originalClick = InputCtor.prototype.click;
-      InputCtor.prototype.click = function (this: Parameters<typeof recordChooser>[0]) {
-        recordChooser(this);
-        return originalClick.call(this);
-      };
+      getChooserHandlers(InputCtor.prototype).set(window.document, recordChooser);
     }
   } catch { /* interception is best effort, never break the pipeline */ }
 
@@ -625,6 +639,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     }
   };
 
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
   const settlePromise = new Promise<void>((resolve) => {
     let lastCount = -1;
     let stablePolls = 0;
@@ -648,9 +663,9 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         resolve();
         return;
       }
-      setTimeout(poll, 100);
+      pollTimer = setTimeout(poll, 100);
     };
-    setTimeout(poll, 100);
+    pollTimer = setTimeout(poll, 100);
   });
 
   try {
@@ -658,6 +673,8 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     vitality.capture(message);
+  } finally {
+    if (pollTimer !== undefined) clearTimeout(pollTimer);
   }
   const jsWaitMs = Date.now() - waitStart;
 

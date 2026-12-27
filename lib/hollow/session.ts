@@ -97,17 +97,30 @@ if (hasRedis()) {
 // ─── In-memory fallback (local dev / CI) ─────────────────────────────────────
 
 // Stored on globalThis so all Next.js per-route webpack chunks share one Map.
-const g = global as typeof globalThis & { __hollowMemStore?: Map<string, string> };
+const g = global as typeof globalThis & { __hollowMemStore?: Map<string, string>; __hollowExpiry?: Map<string, ReturnType<typeof setTimeout>> };
 if (!g.__hollowMemStore) g.__hollowMemStore = new Map<string, string>();
 const memStore = g.__hollowMemStore;
+const expiry = g.__hollowExpiry ??= new Map<string, ReturnType<typeof setTimeout>>();
+function cancelExpiry(key: string): void {
+  const timer = expiry.get(key);
+  if (timer !== undefined) clearTimeout(timer);
+  expiry.delete(key);
+}
+function scheduleExpiry(key: string, ttl: number): void {
+  cancelExpiry(key);
+  const timer = setTimeout(() => {
+    if (expiry.get(key) !== timer) return;
+    expiry.delete(key);
+    memStore.delete(key);
+  }, ttl * 1000);
+  expiry.set(key, timer);
+}
 function setMemIfNewer(key: string, value: string, ttl: number): boolean {
   const existing = memStore.get(key);
   if (existing === value) return true; // this exact checkpoint already landed
   if (existing && storedVersion(existing) >= storedVersion(value)) return false;
   memStore.set(key, value);
-  setTimeout(() => {
-    if (memStore.get(key) === value) memStore.delete(key);
-  }, ttl * 1000);
+  scheduleExpiry(key, ttl);
   return true;
 }
 
@@ -163,6 +176,7 @@ async function kvSet(key: string, value: string, ttl: number): Promise<{ written
 }
 
 async function kvDelete(key: string): Promise<void> {
+  cancelExpiry(key);
   memStore.delete(key);
   if (!redisUsable()) return;
   try {

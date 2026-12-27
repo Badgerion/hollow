@@ -496,6 +496,10 @@ hollow fetches arbitrary URLs for agents, so two attack classes get explicit tre
 
 Found a hole? Open an issue. Challenge markers and SSRF bypasses are both welcome contributions.
 
+## Known issues
+
+- Happy DOM 14.12.3 retains owner documents for some node classes, which can keep closed pages reachable in long-lived processes. This remains unpatched pending a separate decision on the fix route; `npm run test:reclaim` measures reclamation and may expose it.
+
 ## Contributing
 
 Most valuable right now, easiest first rung to hardest:

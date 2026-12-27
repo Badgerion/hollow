@@ -296,13 +296,17 @@ function buildWebGL2Stub(profile: GPUProfile): object {
 
 // ─── Component 1 — patchGetContext ────────────────────────────────────────────
 
+// Keep the underlying method, never a chain of wrappers from earlier pages.
+const canvasOriginals = new WeakMap<object, (contextType: string, ...args: unknown[]) => unknown>();
+
 function patchGetContext(window: Window, profile: GPUProfile): void {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win = window as any;
   if (!win.HTMLCanvasElement?.prototype) return;
 
   const proto  = win.HTMLCanvasElement.prototype;
-  const original = proto.getContext as (contextType: string, ...args: unknown[]) => unknown;
+  if (!canvasOriginals.has(proto)) canvasOriginals.set(proto, proto.getContext);
+  const original = canvasOriginals.get(proto)!;
 
   Object.defineProperty(proto, 'getContext', {
     value: makeNativeLooking(
