@@ -318,7 +318,7 @@ async function resolveElementHref(tab: Tab, elementId: number): Promise<string |
   const { window, document } = await buildDOM(session.html, session.url, { externalResources: 'none' });
   try {
     const all = Array.from(
-      document.querySelectorAll('a, button, input, select, textarea, [role], [onclick], [tabindex]')
+      document.querySelectorAll('a, button, input:not([type="hidden"]), select, textarea, [role], [onclick], [tabindex]')
     );
     const target = all[elementId - 1] as unknown as HTMLElement | undefined;
     const href = target?.getAttribute?.('href');

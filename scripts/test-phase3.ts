@@ -154,7 +154,8 @@ async function main() {
     <input name="q" value="hollow browser"><input type="hidden" name="src" value="tab">
     <button type="submit" name="go" value="1">Search</button></form></body></html>`;
   const sGet = await seedSession(getForm, `${base}/form`);
-  const getRes = await performAct(sGet, { type: 'click', elementId: 3 });
+  // Hidden input carries no map ID, so the submit button is element 2.
+  const getRes = await performAct(sGet, { type: 'click', elementId: 2 });
   const searchHit = hits.find(h => h.url.startsWith('/search'));
   check('GET form submits query with successful controls', getRes.status === 200 &&
     !!searchHit && searchHit.url.includes('q=hollow+browser') && searchHit.url.includes('src=tab'));

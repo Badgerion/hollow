@@ -187,8 +187,10 @@ type WindowT = Awaited<ReturnType<typeof buildDOM>>['window'];
 type DocumentT = Awaited<ReturnType<typeof buildDOM>>['document'];
 
 function interactiveElements(document: DocumentT): HTMLElement[] {
+  // Hidden inputs excluded: the GDG map does not assign them IDs, so
+  // including them here would shift every later elementId off the map.
   return Array.from(
-    document.querySelectorAll('a, button, input, select, textarea, [role], [onclick], [tabindex]')
+    document.querySelectorAll('a, button, input:not([type="hidden"]), select, textarea, [role], [onclick], [tabindex]')
   ) as unknown as HTMLElement[];
 }
 
