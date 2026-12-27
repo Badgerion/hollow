@@ -370,7 +370,10 @@ function renderRepresentation(args: RenderArgs): Omit<ScreenshotResult, 'cacheHi
         f.effY = child.y + shift;
         const childExtent = reflowChildren(child, shift);
         const bottom = Math.max(f.effY + f.effH, childExtent);
-        if (!isPositioned(f) && f.effW > 0 && f.effH > 0) {
+        // Place by subtree extent, not own height: table rows and
+        // other containers often lay out at height 0 while their
+        // descendants occupy real space.
+        if (!isPositioned(f) && f.effW > 0 && bottom > f.effY) {
           placed.push({ x: f.effX, w: f.effW, bottom });
         }
         extent = Math.max(extent, bottom);
