@@ -2,23 +2,13 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { normalizeNavInput, resolveHref, pushHistory, backTarget, forwardTarget, emptyHistory, type NavHistory } from './nav';
+import { makeTab, tabLabel, upsertTab, updateTab, closeTab, storeTabs, parseStoredTabs, type MirrorTab } from './tabs';
 
 /* ─── Types ──────────────────────────────────────────────────────────────────── */
 
 type LogTag = 'SYS' | 'GDG' | 'AI' | 'ACT' | 'OK' | 'WARN' | 'ERR';
 type Tier = 'hollow' | 'partial' | 'vdom' | 'mobile-api' | 'cache' | 'text';
 type ConnStatus = 'disconnected' | 'connecting' | 'connected' | 'polling' | 'error';
-
-// Ambient tab metadata from GET /api/sessions. Deliberately no session
-// IDs: they are bearer capabilities and the list endpoint is public.
-// Other sessions are display only; the Mirror's own session comes from
-// its URL.
-interface SessionTabEntry {
-  origin: string | null;
-  tier: Tier | null;
-  confidence: number | null;
-  updatedAt: number;
-}
 
 interface LogEntry {
   id: string;
@@ -345,6 +335,7 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
       window.parent.postMessage({type:'hollow-click',hollowId:hollowId,href:href,
         target:el.getAttribute('target')||null,
         newTab:!!(e.metaKey||e.ctrlKey||e.shiftKey||e.button===1),
+        background:!!(e.metaKey||e.ctrlKey||e.button===1),
         text:(el.textContent||el.value||'').trim().slice(0,80)},'*');
     },true);
     /* The iframe sandbox has no allow-forms, so native submission is
@@ -405,6 +396,8 @@ interface PerceiveResult {
   tier?: Tier;
   tokenEstimate?: number;
   actionableCount?: number;
+  popups?: { url: string; via?: string }[];
+  openedTabs?: { id?: string; url?: string }[];
 }
 
 // The Mirror must not depend on server-side session storage to render:
@@ -635,7 +628,7 @@ function Dock({ active }: { active: boolean }) {
 
 /* ─── StartPanel ─────────────────────────────────────────────────────────────── */
 
-function StartPanel() {
+function StartPanel({ onOpen }: { onOpen: (url: string) => Promise<void> }) {
   const [input, setInput] = useState('https://');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -647,8 +640,7 @@ function StartPanel() {
     if (!v || v === 'https://' || loading) return;
     setLoading(true); setError(null);
     try {
-      const r = await callPerceive(v);
-      window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
+      await onOpen(v);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed');
       setLoading(false);
@@ -851,9 +843,17 @@ function LogRow({ entry, expanded, onToggle }: { entry: LogEntry; expanded: bool
 
 /* ─── Main component ─────────────────────────────────────────────────────────── */
 
-export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
+export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: string | null }) {
 
-  /* Session state */
+  /* Tabs: each tab owns a hollow session and a snapshot of its view.
+     The state below is the active tab's view; switching tabs saves it
+     into the tab snapshot (sync effect) and loads the target's. */
+  const [tabs, setTabs] = useState<MirrorTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId);
+  const sessionId = activeSessionId;
+
+  /* Session state (active tab view) */
   const [status, setStatus] = useState<ConnStatus>('disconnected');
   const [currentUrl, setCurrentUrl] = useState('—');
   const [confidence, setConfidence] = useState<number | null>(null);
@@ -862,7 +862,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [domHtml, setDomHtml] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<number | null>(null);
-  const [tabs, setTabs] = useState<SessionTabEntry[]>([]);
+  const [openingTab, setOpeningTab] = useState(false);
   const [intervention, setIntervention] = useState('');
   const [staged, setStaged] = useState<string | null>(null);
 
@@ -883,6 +883,10 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   const navFocusedRef = useRef(false);
   const historyRef = useRef<NavHistory>(emptyHistory);
   const currentUrlRef = useRef('—');
+  const tabsRef = useRef<MirrorTab[]>([]);
+  const activeTabIdRef = useRef<string | null>(null);
+  const activeSessionRef = useRef<string | null>(initialSessionId);
+  const openingTabRef = useRef(false);
   const dragRef = useRef<{ sx: number; sy: number; ix: number; iy: number } | null>(null);
 
   /* Drag */
@@ -910,19 +914,174 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     setHistory(historyRef.current);
   }, []);
 
-  /* Render a perceive/act result directly, no server session needed */
-  const applyResult = useCallback((url: string, r: PerceiveResult) => {
-    if (r.domDelta) setDomHtml(r.domDelta);
-    const finalUrl = r.url || url;
-    if (finalUrl) {
-      setCurrentUrl(finalUrl);
-      currentUrlRef.current = finalUrl;
-      if (!navFocusedRef.current) setNavInput(finalUrl);
-      recordHistory(finalUrl);
+  /* Keep refs in step so async completions can tell which tab they
+     belong to even after the user has switched away. */
+  useEffect(() => { tabsRef.current = tabs; }, [tabs]);
+  useEffect(() => { activeTabIdRef.current = activeTabId; }, [activeTabId]);
+  useEffect(() => { activeSessionRef.current = sessionId; }, [sessionId]);
+
+  /* Snapshot the active view into its tab on every change, so switching
+     away and back restores URL, history, ghost DOM, confidence, tier. */
+  useEffect(() => {
+    if (!activeTabId) return;
+    setTabs(prev => updateTab(prev, activeTabId, {
+      url: currentUrl === '—' ? '' : currentUrl,
+      history, domHtml, confidence, tier,
+    }));
+  }, [activeTabId, currentUrl, history, domHtml, confidence, tier]);
+
+  /* Persist tab list (own sessions only) so tabs survive a reload. */
+  useEffect(() => {
+    if (!tabs.length) return;
+    try {
+      sessionStorage.setItem('hollow:mirror-tabs', JSON.stringify(storeTabs(tabs)));
+      if (activeTabId) sessionStorage.setItem('hollow:mirror-active-tab', activeTabId);
+    } catch { /* storage unavailable */ }
+  }, [tabs, activeTabId]);
+
+  /* Load a tab snapshot into the active view. */
+  const loadTabView = useCallback((tab: MirrorTab) => {
+    let dom = tab.domHtml;
+    let url = tab.url;
+    let conf = tab.confidence;
+    let tr = tab.tier as Tier | null;
+    if (!dom) {
+      try {
+        const raw = sessionStorage.getItem(`hollow:perceive:${tab.sessionId}`);
+        if (raw) {
+          const stashed = JSON.parse(raw) as { url: string } & PerceiveResult;
+          dom = stashed.domDelta ?? null;
+          url = stashed.url || url;
+          conf = stashed.confidence ?? conf;
+          tr = stashed.tier ?? tr;
+        }
+      } catch { /* ignore */ }
     }
-    if (r.confidence != null) setConfidence(r.confidence);
-    if (r.tier) setTier(r.tier);
-    setStatus('connected');
+    setDomHtml(dom);
+    setCurrentUrl(url || '—');
+    currentUrlRef.current = url || '—';
+    setNavInput(url || '');
+    setConfidence(conf);
+    setTier(tr);
+    historyRef.current = tab.history.entries.length
+      ? tab.history
+      : (url ? pushHistory(emptyHistory, url) : emptyHistory);
+    setHistory(historyRef.current);
+    setActiveId(null);
+    setNavError(null);
+    setIntervention('');
+    setStaged(null);
+    return { dom, url };
+  }, []);
+
+  const switchTab = useCallback((tab: MirrorTab) => {
+    if (tab.id === activeTabIdRef.current) return;
+    activeTabIdRef.current = tab.id;
+    activeSessionRef.current = tab.sessionId;
+    setActiveTabId(tab.id);
+    setActiveSessionId(tab.sessionId);
+    setStatus('connecting');
+    const { dom, url } = loadTabView(tab);
+    try {
+      window.history.replaceState(null, '', `/mirror?session=${encodeURIComponent(tab.sessionId)}`);
+    } catch { /* ignore */ }
+    addEntry({ tag: 'SYS', message: `Switched to tab: ${url || tab.sessionId}`, timestamp: new Date().toISOString() });
+    /* No snapshot and no stash (restored tab): perceive its URL in its
+       own session to repaint. Guarded so a late result for a tab the
+       user already left only updates that tab's snapshot. */
+    if (!dom && url) {
+      const tabId = tab.id;
+      callPerceive(url, tab.sessionId).then(r => {
+        setTabs(prev => updateTab(prev, tabId, {
+          url: r.url || url, domHtml: r.domDelta ?? null,
+          confidence: r.confidence ?? null, tier: r.tier ?? null,
+        }));
+        if (activeTabIdRef.current === tabId) {
+          if (r.domDelta) setDomHtml(r.domDelta);
+          if (r.confidence != null) setConfidence(r.confidence);
+          if (r.tier) setTier(r.tier);
+          setStatus('connected');
+        }
+      }).catch(e => {
+        if (activeTabIdRef.current === tabId) {
+          setNavError(`Could not load tab: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      });
+    }
+  }, [addEntry, loadTabView]);
+
+  /* Open a URL as a new in-Mirror tab with its own session. Foreground
+     by default; cmd/ctrl-click and pop-ups open in the background. */
+  const openTab = useCallback(async (url: string, opts: { background?: boolean } = {}): Promise<MirrorTab> => {
+    const r = await callPerceive(url);
+    const finalUrl = r.url || url;
+    const tab: MirrorTab = {
+      ...makeTab(uid(), r.sessionId, finalUrl),
+      history: pushHistory(emptyHistory, finalUrl),
+      domHtml: r.domDelta ?? null,
+      confidence: r.confidence ?? null,
+      tier: r.tier ?? null,
+    };
+    const existing = tabsRef.current.find(t => t.sessionId === tab.sessionId);
+    setTabs(prev => upsertTab(prev, tab));
+    const effective = existing ? { ...tab, id: existing.id } : tab;
+    addEntry({ tag: 'SYS', message: `Opened tab: ${finalUrl}`, timestamp: new Date().toISOString() });
+    if (!opts.background) {
+      /* switchTab early-returns for the active tab; a fresh tab is
+         never active yet, but its snapshot is in `effective`. */
+      activeTabIdRef.current = null;
+      switchTab(effective);
+    }
+    return effective;
+  }, [addEntry, switchTab]);
+
+  /* Pop-ups reported by act (window.open / target=_blank server-side)
+     become background Mirror tabs instead of being dropped. */
+  const openPopupTabs = useCallback((r: PerceiveResult) => {
+    for (const p of r.popups ?? []) {
+      if (p.url) openTab(p.url, { background: true }).catch(() => { /* logged by caller paths */ });
+    }
+    for (const t of r.openedTabs ?? []) {
+      if (!t.id || tabsRef.current.some(x => x.sessionId === t.id)) continue;
+      setTabs(prev => upsertTab(prev, makeTab(uid(), t.id as string, t.url ?? '')));
+    }
+  }, [openTab]);
+
+  /* Render a perceive/act result into the tab it belongs to. If the
+     user switched away while it was in flight, only that tab's
+     snapshot updates; the visible tab is never repainted by another
+     tab's result. */
+  const applyResult = useCallback((url: string, r: PerceiveResult, tabId?: string | null, historyIndex?: number) => {
+    const targetId = tabId ?? activeTabIdRef.current;
+    const isActive = targetId !== null && targetId === activeTabIdRef.current;
+    const finalUrl = r.url || url;
+    const baseHistory = isActive
+      ? historyRef.current
+      : (tabsRef.current.find(t => t.id === targetId)?.history ?? emptyHistory);
+    const indexed = historyIndex !== undefined ? { ...baseHistory, index: historyIndex } : baseHistory;
+    const nextHistory = finalUrl ? pushHistory(indexed, finalUrl) : indexed;
+    if (targetId) {
+      setTabs(prev => updateTab(prev, targetId, {
+        ...(finalUrl ? { url: finalUrl } : {}),
+        ...(r.domDelta ? { domHtml: r.domDelta } : {}),
+        ...(r.confidence != null ? { confidence: r.confidence } : {}),
+        ...(r.tier ? { tier: r.tier } : {}),
+        history: nextHistory,
+      }));
+    }
+    if (isActive || targetId === null) {
+      if (r.domDelta) setDomHtml(r.domDelta);
+      if (finalUrl) {
+        setCurrentUrl(finalUrl);
+        currentUrlRef.current = finalUrl;
+        if (!navFocusedRef.current) setNavInput(finalUrl);
+      }
+      historyRef.current = nextHistory;
+      setHistory(nextHistory);
+      if (r.confidence != null) setConfidence(r.confidence);
+      if (r.tier) setTier(r.tier);
+      setStatus('connected');
+    }
     if (r.gdgMap) {
       addEntry({
         tag: 'GDG',
@@ -932,19 +1091,46 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
         dedupKey: `gdg:${r.gdgMap.slice(0, 64)}`,
       });
     }
-  }, [addEntry, recordHistory]);
+    openPopupTabs(r);
+  }, [addEntry, openPopupTabs]);
 
-  /* On mount, render the stashed perceive result for this session */
+  /* Mount: restore persisted tabs, ensure the URL session has a tab and
+     is active, or auto-start the default page as the first tab. No
+     full-page reloads: tabs live in this component. */
+  const mountedRef = useRef(false);
   useEffect(() => {
-    if (!sessionId) return;
+    if (mountedRef.current) return;
+    mountedRef.current = true;
+    let restored: MirrorTab[] = [];
+    let restoredActive: string | null = null;
     try {
-      const raw = sessionStorage.getItem(`hollow:perceive:${sessionId}`);
-      if (!raw) return;
-      const stashed = JSON.parse(raw) as { url: string } & PerceiveResult;
-      applyResult(stashed.url, stashed);
+      restored = parseStoredTabs(sessionStorage.getItem('hollow:mirror-tabs'));
+      restoredActive = sessionStorage.getItem('hollow:mirror-active-tab');
     } catch { /* ignore */ }
+
+    if (initialSessionId) {
+      const existing = restored.find(t => t.sessionId === initialSessionId);
+      const mine = existing ?? makeTab(uid(), initialSessionId);
+      const all = upsertTab(restored, mine);
+      setTabs(all);
+      tabsRef.current = all;
+      activeTabIdRef.current = null;
+      switchTab(all.find(t => t.sessionId === initialSessionId) ?? mine);
+      return;
+    }
+    if (restored.length) {
+      setTabs(restored);
+      tabsRef.current = restored;
+      const active = restored.find(t => t.id === restoredActive) ?? restored[restored.length - 1];
+      activeTabIdRef.current = null;
+      switchTab(active);
+      return;
+    }
+    openTab(DEFAULT_URL).catch((e) => {
+      setNavError(`Default page failed to load: ${e instanceof Error ? e.message : String(e)}. Enter an address below.`);
+    });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+  }, []);
 
   /* Skin theme: restore the saved pick after mount (localStorage is
      client-only, and starting from dark avoids a hydration mismatch) */
@@ -969,17 +1155,6 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     if (currentUrl !== '—' && !navFocusedRef.current) setNavInput(currentUrl);
   }, [currentUrl]);
 
-  /* Auto-start: load Brave Search immediately when no session is provided */
-  useEffect(() => {
-    if (sessionId) return; // already in a session
-    let cancelled = false;
-    callPerceive(DEFAULT_URL).then(r => {
-      if (!cancelled) window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
-    }).catch((e) => { setNavError(`Default page failed to load: ${e instanceof Error ? e.message : String(e)}. Enter an address below.`); });
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   /* Highlight iframe element */
   useEffect(() => {
     if (activeId === null || !iframeRef.current) return;
@@ -987,21 +1162,6 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     return () => clearTimeout(t);
   }, [activeId]);
 
-  /* Tab sync */
-  useEffect(() => {
-    let alive = true;
-    const fetch_ = async () => {
-      try {
-        const res = await fetch('/api/sessions');
-        if (!res.ok || !alive) return;
-        const d = await res.json() as { sessions: SessionTabEntry[] };
-        if (alive) setTabs(d.sessions ?? []);
-      } catch { /* silent */ }
-    };
-    fetch_();
-    const t = setInterval(fetch_, 5000);
-    return () => { alive = false; clearInterval(t); };
-  }, []);
 
   /* Central navigation: every path (address bar, link click, form,
      back/forward, refresh) goes through here so loading, errors,
@@ -1012,16 +1172,14 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     opts: { refresh?: boolean; historyIndex?: number; label?: string } = {},
   ): Promise<boolean> => {
     if (!sessionId || busyRef.current) return false;
+    const originTabId = activeTabIdRef.current;
+    const originSessionId = sessionId;
     busyRef.current = true;
     setBusy(opts.label ?? target);
     setNavError(null);
     try {
-      const r = await callPerceive(target, sessionId, opts.refresh);
-      if (opts.historyIndex !== undefined) {
-        historyRef.current = { ...historyRef.current, index: opts.historyIndex };
-        setHistory(historyRef.current);
-      }
-      applyResult(target, r);
+      const r = await callPerceive(target, originSessionId, opts.refresh);
+      applyResult(target, r, originTabId, opts.historyIndex);
       return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1077,7 +1235,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
           if (submitterId) {
             result = await callAct(sessionId, { type: 'submit', elementId: submitterId });
           }
-          if (result) applyResult(actionUrl, result);
+          if (result) applyResult(actionUrl, result, activeTabIdRef.current);
           else setNavError('Form has no submit control hollow can press.');
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -1091,9 +1249,9 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
       }
 
       if (data.type !== 'hollow-click') return;
-      const { hollowId, href, target, newTab, text } = data as {
+      const { hollowId, href, target, newTab, background, text } = data as {
         hollowId: number | null; href: string | null;
-        target: string | null; newTab: boolean; text: string;
+        target: string | null; newTab: boolean; background?: boolean; text: string;
       };
       const base = currentUrlRef.current !== '—' ? currentUrlRef.current : null;
       const abs = resolveHref(href, base);
@@ -1104,14 +1262,11 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
       }
       if (abs) {
         if (newTab || target === '_blank') {
-          const win = window.open('about:blank', '_blank');
+          /* In-Mirror tab, not a new browser window: cmd/ctrl/middle
+             click opens in the background, target=_blank foreground. */
           try {
-            const r = await callPerceive(abs);
-            const dest = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
-            if (win) win.location.href = dest;
-            else await navigateTo(abs);
+            await openTab(abs, { background: !!background });
           } catch (err) {
-            win?.close();
             setNavError(`Could not open ${abs}: ${err instanceof Error ? err.message : String(err)}`);
           }
           return;
@@ -1127,7 +1282,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
         addEntry({ tag: 'ACT', message: `Ghost click → #${hollowId}${text ? ` "${text}"` : ''}`, timestamp: new Date().toISOString() });
         try {
           const r = await callAct(sessionId, { type: 'click', elementId: hollowId });
-          applyResult(base ?? '', r);
+          applyResult(base ?? '', r, activeTabIdRef.current);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setNavError(`Click failed: ${msg}`);
@@ -1140,7 +1295,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [sessionId, navigateTo, applyResult, addEntry]);
+  }, [sessionId, navigateTo, applyResult, addEntry, openTab]);
 
   /* SSE + polling fallback */
   useEffect(() => {
@@ -1153,6 +1308,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     let lastUpdatedAt = 0;
     let sseDropLogged = false;
     let pollingFoundLogged = false;
+    const isCurrent = () => activeSessionRef.current === sessionId;
 
     const stopPolling = () => { if (pollInterval) { clearInterval(pollInterval); pollInterval = null; } };
 
@@ -1165,6 +1321,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
           const res = await fetch(`/api/session/${sessionId}`);
           if (!res.ok) return;
           const d = await res.json();
+          if (!isCurrent()) return;
           if (d.updatedAt === lastUpdatedAt) return;
           if (!pollingFoundLogged) { pollingFoundLogged = true; addEntry({ tag: 'SYS', message: 'Session found. Polling active.', timestamp: new Date().toISOString() }); }
           lastUpdatedAt = d.updatedAt;
@@ -1189,10 +1346,12 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     const sse = new EventSource(`/api/stream/${sessionId}`);
 
     sse.addEventListener('connect', (e: MessageEvent) => {
+      if (!isCurrent()) return;
       const d = JSON.parse(e.data); setStatus('connected');
       addEntry({ tag: 'SYS', message: d.message ?? 'Stream connected.', timestamp: new Date().toISOString() });
     });
     sse.addEventListener('log_entry', (e: MessageEvent) => {
+      if (!isCurrent()) return;
       const d = JSON.parse(e.data);
       if (d.tag === 'GDG') return;
       if (typeof d.message === 'string' && /session not found/i.test(d.message)) return;
@@ -1200,6 +1359,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
       if (d.tag === 'ACT' && d.elementId !== undefined) setActiveId(d.elementId as number);
     });
     sse.addEventListener('gdg_map', (e: MessageEvent) => {
+      if (!isCurrent()) return;
       clearTimeout(watchdog); stopPolling(); hasData = true;
       const d = JSON.parse(e.data);
       if (d.confidence !== undefined) setConfidence(d.confidence);
@@ -1213,24 +1373,29 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
       });
     });
     sse.addEventListener('confidence', (e: MessageEvent) => {
+      if (!isCurrent()) return;
       const d = JSON.parse(e.data); setConfidence(d.score); setTier(d.tier as Tier);
     });
     sse.addEventListener('dom_delta', (e: MessageEvent) => {
+      if (!isCurrent()) return;
       clearTimeout(watchdog); stopPolling(); hasData = true; setStatus('connected');
       const d = JSON.parse(e.data); setDomHtml(d.html); if (d.url) { setCurrentUrl(d.url); recordHistory(d.url); }
     });
     sse.addEventListener('tier', (e: MessageEvent) => { const d = JSON.parse(e.data); setTier(d.tier as Tier); });
     sse.addEventListener('js_errors', (e: MessageEvent) => {
+      if (!isCurrent()) return;
       const d = JSON.parse(e.data);
       if (Array.isArray(d.errors)) {
         for (const err of d.errors) addEntry({ tag: 'WARN', message: `${err.type}: ${err.message}`, timestamp: new Date().toISOString() });
       }
     });
     sse.addEventListener('reconnect', () => {
+      if (!isCurrent()) return;
       if (!pollInterval) setStatus('connecting');
       addEntry({ tag: 'SYS', message: 'Stream cycling — reconnecting…', timestamp: new Date().toISOString() });
     });
     sse.onerror = () => {
+      if (!isCurrent()) return;
       if (!hasData) { clearTimeout(watchdog); startPolling(); }
       else {
         setStatus('error');
@@ -1271,15 +1436,44 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   }
 
   async function handleNewTab() {
-    if (busy) return;
-    setBusy('Opening new tab');
+    if (openingTabRef.current) return;
+    openingTabRef.current = true;
+    setOpeningTab(true);
     setNavError(null);
     try {
-      const r = await callPerceive(DEFAULT_URL);
-      window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
+      await openTab(DEFAULT_URL);
     } catch (e) {
       setNavError(`New tab failed: ${e instanceof Error ? e.message : String(e)}`);
-      setBusy(null);
+    } finally {
+      openingTabRef.current = false;
+      setOpeningTab(false);
+    }
+  }
+
+  async function handleCloseTab(tab: MirrorTab) {
+    const { tabs: next, activeId: nextActiveId } = closeTab(tabsRef.current, activeTabIdRef.current, tab.id);
+    addEntry({ tag: 'SYS', message: `Closed tab: ${tab.url || tab.sessionId}`, timestamp: new Date().toISOString() });
+    if (!next.length) {
+      /* Closing the last tab opens a fresh default tab, browser-style
+         the window itself stays. */
+      setTabs([]);
+      tabsRef.current = [];
+      try {
+        await openTab(DEFAULT_URL);
+      } catch (e) {
+        setActiveTabId(null);
+        setActiveSessionId(null);
+        activeTabIdRef.current = null;
+        activeSessionRef.current = null;
+        setNavError(`New tab failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      return;
+    }
+    setTabs(next);
+    tabsRef.current = next;
+    if (nextActiveId && nextActiveId !== activeTabIdRef.current) {
+      const target = next.find(t => t.id === nextActiveId);
+      if (target) switchTab(target);
     }
   }
 
@@ -1297,10 +1491,6 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   /* Derived */
   const isLive = status === 'connected' || status === 'polling';
   const ts = tier ? (TIER_STYLE[tier] ?? TIER_STYLE.partial) : null;
-  const tabUrl = currentUrl;
-  const shortTabUrl = tabUrl && tabUrl !== '—'
-    ? tabUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 28)
-    : sessionId ? `${sessionId.slice(5, 13)}…` : 'Hollow';
   const theme = themeById(themeId);
   const iframeContent = domHtml ? injectHollowScript(domHtml, currentUrl !== '—' ? currentUrl : undefined, theme) : null;
 
@@ -1426,37 +1616,55 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
             </div>
           </div>
 
-          {/* ── Tab bar ───────────────────────────────────────────────── */}
-          <div style={{ height: 36, flexShrink: 0, background: '#161618', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 8px', gap: 2, overflow: 'hidden' }}>
-            {/* Active tab */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 10px', background: '#0e0e10', borderRadius: '6px 6px 0 0', border: '1px solid rgba(255,255,255,0.08)', borderBottom: '1px solid #0e0e10', flexShrink: 0, maxWidth: 200 }}>
-              <HollowMark size={10} opacity={0.7} />
-              <span style={{ fontFamily: FONT, fontSize: 11, color: 'rgba(255,255,255,0.8)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 140 }}>
-                {shortTabUrl}
-              </span>
-            </div>
-
-            {/* Other sessions */}
-            {tabs.slice(0, 4).map((tab, i) => (
-              <div
-                key={`${tab.updatedAt}-${i}`}
-                title="Another active session (display only)"
-                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 10px', background: '#1a1a1c', borderRadius: '6px 6px 0 0', border: '1px solid rgba(255,255,255,0.06)', flexShrink: 0, maxWidth: 160 }}
-              >
-                <HollowMark size={10} opacity={0.35} />
-                <span style={{ fontFamily: FONT, fontSize: 11, color: 'rgba(255,255,255,0.45)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 110 }}>
-                  {(tab.origin ?? '').replace(/^https?:\/\/(www\.)?/, '').slice(0, 22) || 'Session'}
-                </span>
-              </div>
-            ))}
+          {/* ── Tab bar: real Mirror tabs, each with its own session ── */}
+          <div role="tablist" aria-label="Mirror tabs" style={{ height: 36, flexShrink: 0, background: '#161618', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 8px', gap: 2, overflowX: 'auto', overflowY: 'hidden' }}>
+            {tabs.map(tab => {
+              const isActive = tab.id === activeTabId;
+              const label = tabLabel(isActive && currentUrl !== '—' ? currentUrl : tab.url);
+              return (
+                <div
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={0}
+                  title={tab.url || label}
+                  onClick={() => switchTab(tab)}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab(tab); } }}
+                  className={isActive ? undefined : 'hov-tab'}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 6, height: 28,
+                    padding: '0 6px 0 10px', flexShrink: 0, maxWidth: 200,
+                    background: isActive ? '#0e0e10' : '#1a1a1c',
+                    borderRadius: '6px 6px 0 0',
+                    border: `1px solid ${isActive ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.06)'}`,
+                    borderBottom: isActive ? '1px solid #0e0e10' : undefined,
+                    cursor: 'pointer', userSelect: 'none', WebkitTapHighlightColor: 'transparent',
+                  }}
+                >
+                  <HollowMark size={10} opacity={isActive ? 0.7 : 0.35} />
+                  <span style={{ fontFamily: FONT, fontSize: 11, color: isActive ? 'rgba(255,255,255,0.8)' : 'rgba(255,255,255,0.45)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 130 }}>
+                    {label}
+                  </span>
+                  <button
+                    aria-label={`Close tab ${label}`}
+                    title="Close tab"
+                    onClick={e => { e.stopPropagation(); handleCloseTab(tab); }}
+                    style={{ width: 16, height: 16, flexShrink: 0, background: 'transparent', border: 'none', borderRadius: 4, color: 'rgba(255,255,255,0.4)', fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, padding: 0 }}
+                  >×</button>
+                </div>
+              );
+            })}
 
             {/* New tab */}
             <button
               onClick={handleNewTab}
+              disabled={openingTab}
+              aria-label="New tab"
+              title="New tab"
               className="hov-new-tab"
-              style={{ width: 28, height: 28, flexShrink: 0, background: 'transparent', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, color: 'rgba(255,255,255,0.35)', fontSize: 18, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, padding: 0 }}
+              style={{ width: 28, height: 28, flexShrink: 0, background: 'transparent', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, color: 'rgba(255,255,255,0.35)', fontSize: 18, cursor: openingTab ? 'default' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1, padding: 0 }}
             >
-              +
+              {openingTab ? '…' : '+'}
             </button>
           </div>
 
@@ -1574,9 +1782,10 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
               </div>
               <div style={{ flex: 1, overflow: 'hidden', position: 'relative', display: 'flex', flexDirection: 'column' }}>
                 {!sessionId ? (
-                  <StartPanel />
+                  <StartPanel onOpen={async (url) => { await openTab(normalizeNavInput(url) ?? url); }} />
                 ) : iframeContent ? (
                   <iframe
+                    key={activeTabId ?? 'none'}
                     ref={iframeRef}
                     srcDoc={iframeContent}
                     sandbox="allow-scripts allow-same-origin"
