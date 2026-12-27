@@ -217,12 +217,12 @@ async function processCachedHtml(
   const { window: cWin, document: cDoc, vitality: cVit } =
     await buildDOM(cacheResult.html, finalUrl);
 
-  const { layoutMap: cLayoutMap, deductions: cDeductions } =
+  const { layoutMap: cLayoutMap, deductions: cDeductions, pruned: cPruned } =
     await calculateLayout(cDoc.body as unknown as Element, cWin);
 
   const cGdg = generateGDGSpatial(
     cDoc.body as unknown as Element, cWin, cLayoutMap,
-    new Map(), new Map(), new Map()
+    new Map(), new Map(), new Map(), cPruned
   );
 
   const source = cacheResult.source === 'bing' ? 'Bing Cache' : 'Wayback Machine';
@@ -839,12 +839,14 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   const yogaStart = Date.now();
   let layoutMap: Awaited<ReturnType<typeof calculateLayout>>['layoutMap'];
   let layoutDeductions: Awaited<ReturnType<typeof calculateLayout>>['deductions'];
+  let prunedInfo: Awaited<ReturnType<typeof calculateLayout>>['pruned'];
   try {
     const layoutResult = await step('3-yoga-layout', () =>
       calculateLayout(body as unknown as Element, window)
     );
     layoutMap = layoutResult.layoutMap;
     layoutDeductions = layoutResult.deductions;
+    prunedInfo = layoutResult.pruned;
     console.log(`[hollow/pipeline] 3-yoga-layout: mapped=${layoutMap.size} deductions=${layoutDeductions.length}`);
   } catch (err) {
     console.warn(`[hollow/pipeline] 3-yoga-layout: layout failed, continuing with empty map — ${err instanceof Error ? err.message : err}`);
@@ -865,7 +867,9 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   // Grid resolution needs Yoga boxes for containers; when layout was
   // skipped for a large page there are none, and walking every element
   // resolving styles is the single most expensive step on big pages.
-  if (layoutMap.size > 0) await step('5-grid-resolver', async () => {
+  // Pruned layout skips it for the same reason: grid containers stack
+  // as blocks in the pruned tree and the deduction says approximate.
+  if (layoutMap.size > 0 && !prunedInfo) await step('5-grid-resolver', async () => {
     function resolveGridContainers(el: Element): void {
       const styles = resolveStyles(el, window);
       const isGrid = styles.display === 'grid' || styles.display === 'inline-grid';
@@ -914,7 +918,8 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       layoutMap,
       gridLayouts,
       gridMeta,
-      gridColCounts
+      gridColCounts,
+      prunedInfo
     ))
   );
   timings.gdg = Date.now() - gdgStart;

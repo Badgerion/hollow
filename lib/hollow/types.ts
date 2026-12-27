@@ -31,6 +31,8 @@ export interface ElementLayout {
   height: number;
 
   isActionable: boolean;
+  /** False when no layout box was computed (pruned or hidden element). */
+  hasLayout?: boolean;
   actionType?: ActionType;
   inputType?: string;
   href?: string;

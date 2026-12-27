@@ -147,8 +147,11 @@ function resolveStylesInner(el: Element, win: Window): ComputedStyles {
     return '';
   }
 
-  const display = get('display') || getDefaultDisplay(el);
+  return stylesFromGetter(el, get);
+}
 
+function stylesFromGetter(el: Element, get: (prop: string) => string): ComputedStyles {
+  const display = get('display') || getDefaultDisplay(el);
   return {
     display,
     visibility: get('visibility') || DEFAULTS.visibility,
@@ -231,4 +234,42 @@ function getDefaultDisplay(el: Element): string {
 /** Return true if CSS variables are present in a value (unresolved in happy-dom) */
 export function hasCSSVariable(value: string): boolean {
   return value.includes('var(--');
+}
+
+/**
+ * Cheap styles for pruned layout: inline style attribute plus defaults,
+ * never the computed-style cascade. The first getComputedStyle per
+ * element is the dominant cost on heavy pages, so pruned mode resolves
+ * real styles only inside a time budget and falls back to this for the
+ * remaining kept elements. Coordinates from cheap styles are estimates
+ * and the confidence deduction says so.
+ */
+export function resolveStylesCheap(el: Element): ComputedStyles {
+  // Parse the style attribute text directly: reading it back through
+  // the CSSOM costs a getPropertyValue call per property per element,
+  // which adds up across hundreds of kept elements.
+  const attr = el.getAttribute('style') ?? '';
+  const decls = new Map<string, string>();
+  if (attr) {
+    for (const part of attr.split(';')) {
+      const colon = part.indexOf(':');
+      if (colon <= 0) continue;
+      decls.set(part.slice(0, colon).trim().toLowerCase(), part.slice(colon + 1).trim());
+    }
+  }
+  function get(prop: string): string {
+    return decls.get(prop) ?? '';
+  }
+  const styles = stylesFromGetter(el, get);
+  // Width and height attributes carry real geometry for replaced
+  // elements even when no stylesheet was consulted.
+  if (styles.width === 'auto') {
+    const w = el.getAttribute('width');
+    if (w && /^\d+(\.\d+)?$/.test(w)) styles.width = `${w}px`;
+  }
+  if (styles.height === 'auto') {
+    const h = el.getAttribute('height');
+    if (h && /^\d+(\.\d+)?$/.test(h)) styles.height = `${h}px`;
+  }
+  return styles;
 }

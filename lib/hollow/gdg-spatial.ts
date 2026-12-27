@@ -19,7 +19,7 @@
 import type { Window } from 'happy-dom';
 import { isActionable, getActionType, getVisibleText, isLayoutElement } from './dom';
 import { resolveStyles } from './css-resolver';
-import type { LayoutBox } from './yoga-layout';
+import type { LayoutBox, PrunedLayoutInfo } from './yoga-layout';
 import type { ElementLayout, LayoutContext } from './types';
 
 const VIEWPORT_WIDTH = parseInt(process.env.HOLLOW_VIEWPORT_WIDTH ?? '1280', 10);
@@ -39,7 +39,8 @@ export function buildElementTree(
   parentContext: LayoutContext,
   gridMeta: Map<Element, { col: number; row: number }>,
   gridColCounts: Map<Element, number>,
-  structureOnly = false
+  structureOnly = false,
+  prunedStyles?: Map<Element, ReturnType<typeof resolveStyles>>
 ): ElementLayout | null {
   if (!isLayoutElement(el)) return null;
 
@@ -51,10 +52,18 @@ export function buildElementTree(
 
   // Structure-only mode (layout skipped on large pages): resolving computed
   // styles per element is the dominant cost and buys nothing without boxes.
+  // Pruned mode: styles come from the layout pass (real cascade inside
+  // a time budget, cheap inline-only after it). Resolving here would
+  // re-run the cascade for every element on the page, which is exactly
+  // the cost pruning exists to avoid. Visibility is not re-checked in
+  // pruned mode so element IDs match structure-only assignment exactly;
+  // unrendered elements simply carry no layout box.
   const styles = structureOnly
     ? ({ display: 'block', visibility: 'visible', position: 'static', transform: 'none', flexDirection: 'row' } as ReturnType<typeof resolveStyles>)
-    : resolveStyles(el, win);
-  if (styles.visibility === 'hidden' || styles.display === 'none') return null;
+    : prunedStyles
+      ? (prunedStyles.get(el) ?? ({ display: 'block', visibility: 'visible', position: 'static', transform: 'none', flexDirection: 'row' } as ReturnType<typeof resolveStyles>))
+      : resolveStyles(el, win);
+  if (!prunedStyles && (styles.visibility === 'hidden' || styles.display === 'none')) return null;
 
   const tag = el.tagName.toLowerCase();
   const actionable = isActionable(el);
@@ -90,6 +99,7 @@ export function buildElementTree(
     width: Math.round(box.width),
     height: Math.round(box.height),
     isActionable: actionable,
+    hasLayout: gridLayouts.has(el) || layoutMap.has(el),
     actionType: actionable ? getActionType(el) : undefined,
     inputType,
     href: tag === 'a' ? (el.getAttribute('href') ?? undefined) : undefined,
@@ -115,7 +125,7 @@ export function buildElementTree(
   // Recurse into children
   for (const child of Array.from(el.children)) {
     const childLayout = buildElementTree(
-      child, win, layoutMap, gridLayouts, myContext, gridMeta, gridColCounts, structureOnly
+      child, win, layoutMap, gridLayouts, myContext, gridMeta, gridColCounts, structureOnly, prunedStyles
     );
     if (childLayout) layout.children.push(childLayout);
   }
@@ -152,13 +162,15 @@ function actionableLabel(el: ElementLayout): string {
   return `[${el.id}] ${el.tag}${text}`;
 }
 
-function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
+function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
   if (el.isActionable && el.id !== null) {
     // Actionable leaf — full coordinate line
     const parts: string[] = [];
 
-    if (structureOnly) {
-      // No layout was computed: do not print fake 0,0,0,0 boxes.
+    if (structureOnly || (pruned && !el.hasLayout)) {
+      // No layout was computed for this element: do not print fake
+      // 0,0,0,0 boxes. In pruned mode this covers hidden elements and
+      // actionable elements outside the kept set.
       const label = actionableLabel(el);
       parts.push(`${indent}${label}${el.href ? `  href:${el.href}` : ''}`);
     } else if (el.layoutContext === 'grid' && el.gridCol !== undefined) {
@@ -189,7 +201,7 @@ function renderElement(el: ElementLayout, indent: string, lines: string[], struc
 
   // Render children regardless of whether parent is actionable
   for (const child of el.children) {
-    renderElement(child, indent + '  ', lines, structureOnly);
+    renderElement(child, indent + '  ', lines, structureOnly, pruned);
   }
 }
 
@@ -205,7 +217,7 @@ function isContainerBlock(el: ElementLayout): boolean {
   );
 }
 
-function renderContainer(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
+function renderContainer(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
   if (isContainerBlock(el)) {
     const tag = el.tag;
     let header = `[${tag}`;
@@ -226,12 +238,12 @@ function renderContainer(el: ElementLayout, indent: string, lines: string[], str
     lines.push(`${indent}${header}`);
 
     for (const child of el.children) {
-      renderTree(child, indent + '  ', lines, structureOnly);
+      renderTree(child, indent + '  ', lines, structureOnly, pruned);
     }
     lines.push(''); // blank line between sections
   } else {
     for (const child of el.children) {
-      renderTree(child, indent, lines, structureOnly);
+      renderTree(child, indent, lines, structureOnly, pruned);
     }
   }
 }
@@ -241,9 +253,9 @@ const LEAF_TEXT_TAGS = new Set([
   'span', 'div', 'output', 'figcaption', 'blockquote', 'dt', 'dd',
 ]);
 
-function renderTree(el: ElementLayout, indent: string, lines: string[], structureOnly = false): void {
+function renderTree(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
   if (el.isActionable && el.id !== null) {
-    renderElement(el, indent, lines, structureOnly);
+    renderElement(el, indent, lines, structureOnly, pruned);
     return;
   }
   // Leaf text (headings, status lines, revealed menu text) was dropped:
@@ -257,7 +269,7 @@ function renderTree(el: ElementLayout, indent: string, lines: string[], structur
     lines.push(`${indent}${el.tag} "${el.text}"`);
     return;
   }
-  renderContainer(el, indent, lines, structureOnly);
+  renderContainer(el, indent, lines, structureOnly, pruned);
 }
 
 // ─── Fixed/sticky header detection ───────────────────────────────────────────
@@ -272,11 +284,16 @@ function renderTree(el: ElementLayout, indent: string, lines: string[], structur
 // the time Chrome measured, so instead we detect the condition and annotate
 // the GDG map so downstream consumers know which coordinate system is in use.
 
-function hasFixedOrStickyHeader(body: Element, win: Window): boolean {
+function hasFixedOrStickyHeader(
+  body: Element,
+  win: Window,
+  prunedStyles?: Map<Element, ReturnType<typeof resolveStyles>>
+): boolean {
   const MAX_DEPTH = 2; // check body children and grandchildren
 
   function check(el: Element, depth: number): boolean {
-    const styles = resolveStyles(el, win);
+    const styles = prunedStyles ? prunedStyles.get(el) : resolveStyles(el, win);
+    if (!styles) return false;
     const pos = styles.position;
     if (pos === 'fixed' || pos === 'sticky') {
       // Only flag if the element is near the top of the viewport
@@ -308,6 +325,7 @@ export interface GDGSpatialOutput {
   tokenEstimate: number;
   hasFixedHeader: boolean;
   structureOnly: boolean;
+  pruned: boolean;
 }
 
 export function generateGDGSpatial(
@@ -316,7 +334,8 @@ export function generateGDGSpatial(
   layoutMap: Map<Element, LayoutBox>,
   gridLayouts: Map<Element, LayoutBox>,
   gridMeta: Map<Element, { col: number; row: number }>,
-  gridColCounts: Map<Element, number>
+  gridColCounts: Map<Element, number>,
+  prunedInfo?: PrunedLayoutInfo
 ): GDGSpatialOutput {
   // Reset ID counter per call
   nextId = 1;
@@ -326,8 +345,12 @@ export function generateGDGSpatial(
   const roots: ElementLayout[] = [];
 
   const structureOnly = layoutMap.size === 0 && gridLayouts.size === 0;
+  const pruned = !!prunedInfo && !structureOnly;
   for (const child of Array.from(body.children)) {
-    const layout = buildElementTree(child, win, layoutMap, gridLayouts, 'block', gridMeta, gridColCounts, structureOnly);
+    const layout = buildElementTree(
+      child, win, layoutMap, gridLayouts, 'block', gridMeta, gridColCounts,
+      structureOnly, pruned ? prunedInfo.styles : undefined
+    );
     if (layout) roots.push(layout);
   }
 
@@ -339,13 +362,18 @@ export function generateGDGSpatial(
   for (const root of roots) collect(root);
 
   // Detect fixed/sticky header before rendering so we can annotate the map
-  const hasFixedHeader = structureOnly ? false : hasFixedOrStickyHeader(body, win);
+  const hasFixedHeader = structureOnly ? false : hasFixedOrStickyHeader(body, win, pruned ? prunedInfo.styles : undefined);
 
   // Render the text tree
   const lines: string[] = [`[Viewport: ${VIEWPORT_WIDTH}x${VIEWPORT_HEIGHT}]`];
 
   if (structureOnly) {
     lines.push('[Structure-only: page too large for layout, coordinates unavailable, element IDs and text only]');
+  } else if (pruned) {
+    lines.push(
+      `[Pruned layout: ${prunedInfo.plan.keep.size} of ${prunedInfo.plan.totalElements} elements laid out, ` +
+      'coordinates approximate, element IDs complete]'
+    );
   }
 
   if (hasFixedHeader) {
@@ -355,7 +383,7 @@ export function generateGDGSpatial(
   lines.push('');
 
   for (const root of roots) {
-    renderTree(root, '', lines, structureOnly);
+    renderTree(root, '', lines, structureOnly, pruned);
   }
 
   const map = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
@@ -363,5 +391,5 @@ export function generateGDGSpatial(
   // Rough token estimate: ~1 token per 4 chars
   const tokenEstimate = Math.ceil(map.length / 4);
 
-  return { map, elements, roots, actionableCount: elements.size, tokenEstimate, hasFixedHeader, structureOnly };
+  return { map, elements, roots, actionableCount: elements.size, tokenEstimate, hasFixedHeader, structureOnly, pruned };
 }

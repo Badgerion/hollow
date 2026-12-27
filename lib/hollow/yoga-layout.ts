@@ -24,8 +24,9 @@ try {
 }
 
 import type { Window } from 'happy-dom';
-import { isLayoutElement } from './dom';
-import { resolveStyles, parsePx, hasCSSVariable } from './css-resolver';
+import { isLayoutElement, isActionable } from './dom';
+import { resolveStyles, resolveStylesCheap, parsePx, hasCSSVariable } from './css-resolver';
+import { planPruning, FULL_LAYOUT_MAX_ELEMENTS, type PrunePlan } from './prune';
 import type { ComputedStyles, ConfidenceDeduction } from './types';
 
 export interface LayoutBox {
@@ -35,9 +36,22 @@ export interface LayoutBox {
   height: number;
 }
 
+export interface PrunedLayoutInfo {
+  plan: PrunePlan;
+  /** Styles actually used per kept element, for the GDG map. */
+  styles: Map<Element, ComputedStyles>;
+  /** Kept elements whose styles came from the real cascade. */
+  realStyleCount: number;
+  /** Kept elements laid out from cheap inline-only styles. */
+  cheapStyleCount: number;
+  /** Kept elements excluded from layout because they are not rendered. */
+  hiddenCount: number;
+}
+
 export interface YogaResult {
   layoutMap: Map<Element, LayoutBox>;
   deductions: ConfidenceDeduction[];
+  pruned?: PrunedLayoutInfo;
 }
 
 const VIEWPORT_WIDTH = parseInt(process.env.HOLLOW_VIEWPORT_WIDTH ?? '1280', 10);
@@ -374,11 +388,190 @@ export async function calculateSubtreeLayout(
 
 // ─── Main entry point ─────────────────────────────────────────────────────────
 
-// Maximum DOM elements before skipping Yoga layout to avoid serverless timeouts.
-// Large pages (HN comment threads, Reddit etc.) can have 1000+ elements.
-// Above this threshold we return an empty layoutMap; GDG Spatial falls back to
-// tree-structure-only mode (no x/y positions, lower confidence but no timeout).
-const MAX_YOGA_ELEMENTS = 400;
+// Pages above FULL_LAYOUT_MAX_ELEMENTS are pruned before layout: only
+// actionable elements, headings, leaf text, and structural ancestors
+// enter the Yoga tree, with wrapper chains collapsed by promotion.
+// Truly huge pages (more actionable elements than the prune budget)
+// keep the structure-only fallback: empty layoutMap, IDs and text only.
+
+/**
+ * Time budget for real computed-style resolution inside pruned layout.
+ * The first getComputedStyle per element runs the full cascade and can
+ * cost milliseconds per element on pages with large inline stylesheets,
+ * so real styles are resolved in priority order until the budget is
+ * spent; remaining kept elements use cheap inline-only styles.
+ */
+const PRUNE_STYLE_BUDGET_MS = parseInt(process.env.HOLLOW_PRUNE_STYLE_BUDGET_MS ?? '450', 10);
+
+function styleSignature(el: Element): string {
+  // Ancestor classes matter: visibility inherits and descendant
+  // selectors key off ancestors, so sharing across different ancestor
+  // chains mislabels visible elements as hidden and the reverse.
+  const chain: string[] = [];
+  let node = el.parentElement;
+  while (node && node.tagName.toLowerCase() !== 'body') {
+    chain.push(`${node.tagName}.${node.getAttribute('class') ?? ''}`);
+    node = node.parentElement;
+  }
+  return [
+    el.tagName,
+    el.getAttribute('class') ?? '',
+    el.getAttribute('style') ?? '',
+    chain.join('>'),
+  ].join('|');
+}
+
+interface PrunedEntry {
+  el: Element;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  yogaNode: any;
+  parent: PrunedEntry | null;
+}
+
+async function calculatePrunedLayout(
+  body: Element,
+  win: Window,
+  plan: PrunePlan
+): Promise<YogaResult> {
+  const deductions: ConfidenceDeduction[] = [];
+  const styles = new Map<Element, ComputedStyles>();
+
+  // Resolve styles for kept elements in priority order: shallow
+  // ancestors first (they frame every descendant coordinate), then
+  // actionable elements and headings, then the rest in document order.
+  // Identical tag/class/inline/parent signatures share one cascade run.
+  const kept = Array.from(plan.keep);
+  const depthOf = (el: Element): number => {
+    let d = 0;
+    let node = el.parentElement;
+    while (node && node !== body) { d++; node = node.parentElement; }
+    return d;
+  };
+  const priority = (el: Element): number => {
+    const tag = el.tagName.toLowerCase();
+    if (depthOf(el) <= 2) return 0;
+    if (isActionable(el) || /^h[1-6]$/.test(tag)) return 1;
+    return 2;
+  };
+  const ordered = [...kept].sort((a, b) => priority(a) - priority(b));
+
+  const signatureCache = new Map<string, ComputedStyles>();
+  const deadline = Date.now() + PRUNE_STYLE_BUDGET_MS;
+  let realStyleCount = 0;
+  let cheapStyleCount = 0;
+  for (const el of ordered) {
+    const sig = styleSignature(el);
+    const shared = signatureCache.get(sig);
+    if (shared) {
+      styles.set(el, shared);
+      realStyleCount++;
+      continue;
+    }
+    if (Date.now() < deadline) {
+      try {
+        const resolved = resolveStyles(el, win);
+        signatureCache.set(sig, resolved);
+        styles.set(el, resolved);
+        realStyleCount++;
+        continue;
+      } catch { /* fall through to cheap styles */ }
+    }
+    styles.set(el, resolveStylesCheap(el));
+    cheapStyleCount++;
+  }
+
+  // Build the Yoga tree over kept elements only. Non-kept elements are
+  // transparent: their kept descendants promote to the nearest kept
+  // ancestor, preserving document order.
+  const root = Yoga.Node.create();
+  root.setWidth(VIEWPORT_WIDTH);
+  root.setFlexDirection(Yoga.FLEX_DIRECTION_COLUMN);
+
+  const entries = new Map<Element, PrunedEntry>();
+  let hiddenCount = 0;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function build(el: Element, parentNode: any, parentEntry: PrunedEntry | null, startIndex: number): number {
+    if (!isLayoutElement(el)) return startIndex;
+    let index = startIndex;
+    if (plan.keep.has(el)) {
+      const elStyles = styles.get(el) ?? resolveStylesCheap(el);
+      if (elStyles.display === 'none' || elStyles.visibility === 'hidden') {
+        // Not rendered: no box. Children still promote so a visible
+        // descendant of a hidden wrapper keeps its coordinates, and
+        // the GDG map renders this element without fake geometry.
+        hiddenCount++;
+      } else {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let node: any;
+        try {
+          node = Yoga.Node.create();
+          applyStyles(node, elStyles);
+          parentNode.insertChild(node, index);
+        } catch {
+          try { node?.free(); } catch { /* ignore */ }
+          node = null;
+        }
+        if (node) {
+          const entry: PrunedEntry = { el, yogaNode: node, parent: parentEntry };
+          entries.set(el, entry);
+          let childIndex = 0;
+          for (const child of Array.from(el.children)) {
+            childIndex = build(child, node, entry, childIndex);
+          }
+          return index + 1;
+        }
+      }
+    }
+    for (const child of Array.from(el.children)) {
+      index = build(child, parentNode, parentEntry, index);
+    }
+    return index;
+  }
+
+  let childIndex = 0;
+  for (const child of Array.from(body.children)) {
+    childIndex = build(child, root, null, childIndex);
+  }
+
+  root.calculateLayout(VIEWPORT_WIDTH, undefined, Yoga.DIRECTION_LTR);
+
+  const layoutMap = new Map<Element, LayoutBox>();
+  for (const entry of entries.values()) {
+    let x = 0;
+    let y = 0;
+    let cursor: PrunedEntry | null = entry;
+    while (cursor) {
+      const computed = cursor.yogaNode.getComputedLayout();
+      x += computed.left;
+      y += computed.top;
+      cursor = cursor.parent;
+    }
+    const own = entry.yogaNode.getComputedLayout();
+    layoutMap.set(entry.el, { x, y, width: own.width, height: own.height });
+  }
+
+  for (const entry of entries.values()) {
+    try { entry.yogaNode.free(); } catch { /* ignore */ }
+  }
+  root.free();
+
+  const cheapShare = kept.length ? cheapStyleCount / kept.length : 0;
+  deductions.push({
+    reason: `pruned layout: ${plan.keep.size} of ${plan.totalElements} elements laid out, coordinates approximate`,
+    amount: cheapShare > 0.5 ? 0.08 : 0.04,
+  });
+  console.log(
+    `[hollow/yoga] pruned layout — kept=${plan.keep.size}/${plan.totalElements}` +
+    ` mapped=${layoutMap.size} realStyles=${realStyleCount} cheapStyles=${cheapStyleCount} hidden=${hiddenCount}`
+  );
+
+  return {
+    layoutMap,
+    deductions,
+    pruned: { plan, styles, realStyleCount, cheapStyleCount, hiddenCount },
+  };
+}
 
 export async function calculateLayout(body: Element, win: Window): Promise<YogaResult> {
   const nodeMap = new Map<Element, NodeEntry>();
@@ -386,9 +579,11 @@ export async function calculateLayout(body: Element, win: Window): Promise<YogaR
 
   // Fast element count guard — querySelectorAll is synchronous and cheap
   const totalElements = body.querySelectorAll('*').length;
-  if (totalElements > MAX_YOGA_ELEMENTS) {
+  if (totalElements > FULL_LAYOUT_MAX_ELEMENTS) {
+    const plan = planPruning(body);
+    if (plan) return calculatePrunedLayout(body, win, plan);
     console.log(
-      `[hollow/yoga] skipping layout — ${totalElements} elements exceeds MAX_YOGA_ELEMENTS=${MAX_YOGA_ELEMENTS}`
+      `[hollow/yoga] skipping layout — ${totalElements} elements, too many actionable to prune`
     );
     deductions.push({ reason: `page too large for layout (${totalElements} elements) — structure-only map`, amount: 0.15 });
     return { layoutMap: new Map<Element, LayoutBox>(), deductions };

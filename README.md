@@ -498,6 +498,8 @@ Found a hole? Open an issue. Challenge markers and SSRF bypasses are both welcom
 
 ## Known issues
 
+- Heavy pages (over 400 elements) use pruned layout: actionable elements, headings, leaf text, and structural ancestors are laid out with wrapper chains collapsed, coordinates approximate and labeled as such in the map. Element IDs stay complete. Pages with more than 850 actionable elements still fall back to a structure-only map with IDs and text but no coordinates.
+
 - Resolved: Happy DOM 14.12.3 retained owner documents for some node classes, keeping closed pages reachable in long-lived processes (one native context and roughly 240 KB per closed page). Upgraded to Happy DOM 21.0.4; `npm run test:reclaim` now passes 1,000 open-close cycles with flat heap and context counts.
 
 ## Contributing
