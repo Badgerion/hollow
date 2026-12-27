@@ -206,7 +206,10 @@ async function domInjection() {
   window.happyDOM.close();
 
   const bare = await buildDOM(html, 'https://example.com/');
-  check('no jar, no cookies', (bare.document.body.textContent ?? '').trim() === 'cookie:');
+  // Happy DOM 21 runs the script during parsing, so the trailing link
+  // text survives after it; assert no cookie values leaked instead.
+  const bareText = bare.document.body.textContent ?? '';
+  check('no jar, no cookies', bareText.startsWith('cookie:') && !bareText.includes('vis=') && !bareText.includes('hidden'), bareText);
   bare.window.happyDOM.close();
 }
 

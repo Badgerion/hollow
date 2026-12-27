@@ -498,7 +498,7 @@ Found a hole? Open an issue. Challenge markers and SSRF bypasses are both welcom
 
 ## Known issues
 
-- Happy DOM 14.12.3 retains owner documents for some node classes, which can keep closed pages reachable in long-lived processes. This remains unpatched pending a separate decision on the fix route; `npm run test:reclaim` measures reclamation and may expose it.
+- Resolved: Happy DOM 14.12.3 retained owner documents for some node classes, keeping closed pages reachable in long-lived processes (one native context and roughly 240 KB per closed page). Upgraded to Happy DOM 21.0.4; `npm run test:reclaim` now passes 1,000 open-close cycles with flat heap and context counts.
 
 ## Contributing
 

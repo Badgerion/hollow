@@ -1,6 +1,6 @@
 // Local synthetic page only. No HTTP or Redis. Run with npm run test:reclaim.
-// Note: Happy DOM 14.12.3 ownerDocuments retention is known and remains
-// unpatched pending a separate decision; this test may expose it.
+// Guards against page-retention leaks (Happy DOM 14.12.3 ownerDocuments
+// retention failed this at cycle 110; resolved by upgrading to 21.0.4).
 import assert from 'node:assert/strict';
 import { getHeapStatistics } from 'node:v8';
 import { setTimeout as sleep } from 'node:timers/promises';

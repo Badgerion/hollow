@@ -137,12 +137,15 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     height: options.settings?.viewport?.height ?? VIEWPORT_HEIGHT,
     settings: {
       disableJavaScriptFileLoading: !loadExternal,
-      disableJavaScriptEvaluation: false,
-      disableCSSFileLoading: !loadExternal,
+      // Happy DOM 21 disables JS evaluation and CSS file loading by
+      // default; the old disable* flags are deprecated and ignored.
+      enableJavaScriptEvaluation: true,
+      enableCSSFileLoading: loadExternal,
       handleDisabledFileLoadingAsSuccess: true,
       enableFileSystemHttpRequests: false,
+      suppressInsecureJavaScriptEnvironmentWarning: true,
       // Iframes only add load time; their content is not mapped anyway.
-      disableIframePageLoading: true,
+      enableIframePageLoading: false,
     },
   });
 
