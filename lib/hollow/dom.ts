@@ -8,6 +8,8 @@
 import { Window } from 'happy-dom';
 import { createVitalityMonitor, type VitalityMonitor } from './vitality';
 import { applyGPUPresenceLayer } from './gpu-presence';
+import { documentCookieStrings } from './cookies';
+import type { StoredCookie } from './types';
 
 export interface DOMResult {
   window: Window;
@@ -35,6 +37,12 @@ export interface BuildDOMOptions {
    * none: never load external files.
    */
   externalResources?: 'auto' | 'full' | 'none';
+  /**
+   * Session cookie jar. Non-HttpOnly cookies matching the page URL are
+   * injected into document.cookie before any page script runs. HttpOnly
+   * cookies are never exposed to scripts.
+   */
+  cookies?: StoredCookie[];
 }
 
 /** Count actionable elements in raw HTML without parsing it. */
@@ -193,6 +201,16 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     applyGPUPresenceLayer(window, { hostname });
   } catch {
     // Malformed URL — skip GPU patching gracefully
+  }
+
+  // Inject session cookies before document.write so inline scripts that
+  // read document.cookie during parsing see them, as in a browser.
+  if (options.cookies && options.cookies.length > 0) {
+    for (const assignment of documentCookieStrings(options.cookies, url)) {
+      try {
+        window.document.cookie = assignment;
+      } catch { /* a rejected assignment must not break the pipeline */ }
+    }
   }
 
   // Write the HTML into the document

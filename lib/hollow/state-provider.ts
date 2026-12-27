@@ -8,10 +8,19 @@
  * Replace it with a real provider via registerStateProvider() when Hydra exists.
  */
 
+import type { StoredCookie } from './types';
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface HydraSessionState {
-  cookies?: Record<string, string>;
+  /**
+   * The session cookie jar. Hydrated cookies are merged into the jar
+   * before the pipeline fetch (so they are sent on the request and
+   * injected into document.cookie); on dehydrate the jar as updated by
+   * the pipeline is handed back. Values are credentials: providers must
+   * not log them.
+   */
+  cookies?: StoredCookie[];
   localStorage?: Record<string, string>;
   headers?: Record<string, string>;
   userAgent?: string;

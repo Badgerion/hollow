@@ -144,6 +144,29 @@ export interface PipelineTimings {
   total:    number;
 }
 
+// ─── Cookies ─────────────────────────────────────────────────────────────────
+
+/**
+ * One cookie in a session's jar. Values are credentials: never log them and
+ * never include them in an API response. Stored inside SessionState, so the
+ * jar inherits the session's Redis TTL.
+ */
+export interface StoredCookie {
+  name: string;
+  value: string;
+  /** Lowercase, no leading dot. */
+  domain: string;
+  /** True when set without a Domain attribute: exact host only. */
+  hostOnly: boolean;
+  path: string;
+  /** Epoch ms, or null for a session cookie (bounded by the session TTL). */
+  expiresAt: number | null;
+  secure: boolean;
+  httpOnly: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 // ─── Session ─────────────────────────────────────────────────────────────────
 
 export interface SessionState {
@@ -159,6 +182,8 @@ export interface SessionState {
   tier?: 'hollow' | 'partial' | 'vdom' | 'mobile-api' | 'cache' | 'text';
   tokenEstimate?: number;
   timings?: PipelineTimings;
+  /** Per-session cookie jar, captured from Set-Cookie on pipeline fetches. */
+  cookies?: StoredCookie[];
 }
 
 // ─── Pipeline Result ─────────────────────────────────────────────────────────
@@ -191,6 +216,12 @@ export interface PerceiveRequest {
   stateId?: string;
   /** Set false to omit the full page HTML from the response (large pages). Default true. */
   includeDomDelta?: boolean;
+  /**
+   * Internal only: cookie jar updates harvested by the act route from the
+   * live DOM, merged into the session jar. The perceive route never passes
+   * client-supplied cookies through.
+   */
+  cookies?: StoredCookie[];
 }
 
 export interface ActAction {

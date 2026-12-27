@@ -195,7 +195,12 @@ export async function deleteSession(sessionId: string): Promise<void> {
   await kvDelete(`hollow:session:${sessionId}`);
 }
 
-export function newSession(sessionId: string, url: string, html: string): SessionState {
+export function newSession(
+  sessionId: string,
+  url: string,
+  html: string,
+  cookies?: SessionState['cookies'],
+): SessionState {
   const now = Date.now();
   return {
     sessionId,
@@ -204,6 +209,7 @@ export function newSession(sessionId: string, url: string, html: string): Sessio
     createdAt: now,
     updatedAt: now,
     stepCount: 0,
+    ...(cookies && cookies.length > 0 ? { cookies } : {}),
   };
 }
 

@@ -162,9 +162,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   }
 
   const searchUrl = `https://search.brave.com/search?q=${encodeURIComponent(q)}&source=web`;
+  // Optional: continue an existing session so its cookie jar is presented
+  // to the search engine and updated by the response, like any perceive.
+  const sessionId = req.nextUrl.searchParams.get('sessionId')?.trim() || undefined;
 
   try {
-    const result = await perceive({ url: searchUrl, includeDomDelta: true });
+    const result = await perceive({ url: searchUrl, includeDomDelta: true, sessionId });
     const results = parseResults(result.gdgMap, result.domDelta);
 
     return NextResponse.json(

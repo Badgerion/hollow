@@ -11,7 +11,6 @@ export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from 'next/server';
 import { perceive } from '@/lib/hollow/pipeline';
-import { getStateProvider } from '@/lib/hollow/state-provider';
 import type { PerceiveRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
 
@@ -64,13 +63,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       includeDomDelta: body.includeDomDelta,
     });
 
-    // Hydra dehydrate — fire after pipeline completes, non-blocking for response
-    if (body.stateId) {
-      const provider = getStateProvider();
-      provider.dehydrate(result.sessionId, body.stateId, {}).catch(err => {
-        console.error('[hollow/hydra] dehydrate error:', err);
-      });
-    }
+    // Hydra dehydrate happens inside the pipeline, which hands the
+    // updated cookie jar back to the state provider on every exit path.
 
     return NextResponse.json(result, {
       status: 200,

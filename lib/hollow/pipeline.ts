@@ -30,6 +30,8 @@ import { scoreConfidence } from './confidence';
 import { detectChallenge } from './challenge';
 import { loadSession, saveSession, newSession, bumpSession } from './session';
 import { getStateProvider } from './state-provider';
+import { sanitizeJar, mergeCookies, harvestDocumentCookies } from './cookies';
+import type { StoredCookie } from './types';
 import { getEmitter } from './sse-emitter';
 import type { HollowPerceiveResult, PerceiveRequest, SessionState, PipelineTimings } from './types';
 import type { LayoutBox } from './yoga-layout';
@@ -194,6 +196,8 @@ async function processCachedHtml(
   finalUrl: string,
   sessionId: string,
   existingSession: import('./types').SessionState | null,
+  cookies: StoredCookie[],
+  persist: (state: SessionState) => Promise<unknown>,
 ): Promise<{
   gdgMap: string; html: string; confidence: number; tier: 'cache';
   elementCount: number; actionableCount: number; tokenEstimate: number;
@@ -225,6 +229,9 @@ async function processCachedHtml(
 
   cWin.happyDOM.close();
 
+  // Cached snapshot scripts do not get the session jar injected: the
+  // snapshot is not the live origin. The jar is still carried in the
+  // session record so the next live fetch presents it.
   const sessionState: import('./types').SessionState = {
     ...(existingSession
       ? bumpSession(existingSession, cacheResult.html)
@@ -233,8 +240,9 @@ async function processCachedHtml(
     confidence,
     tier: 'cache',
     tokenEstimate: useText ? cText!.tokenEstimate : cGdg.tokenEstimate,
+    cookies,
   };
-  await saveSession(sessionState);
+  await persist(sessionState);
 
   return {
     gdgMap, html: cacheResult.html, confidence, tier: 'cache',
@@ -317,6 +325,61 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       : null;
   const priorSession = loadedSession;
 
+  // ── Session cookie jar ──────────────────────────────────────────────────────
+  // Starts from the stored session jar, merges any updates the act route
+  // harvested from the live DOM, then merges state-provider (Hydra)
+  // cookies. Hydration happens before the fetch so hydrated cookies are
+  // sent on the request and injected into document.cookie, not after.
+  // Values are credentials and are never logged.
+  let jar: StoredCookie[] = sanitizeJar(priorSession?.cookies);
+  const jarMergeUrl = req.url ?? priorSession?.url ?? 'https://placeholder.invalid/';
+  if (req.cookies && req.cookies.length > 0) {
+    jar = mergeCookies(jar, sanitizeJar(req.cookies), jarMergeUrl);
+  }
+  if (req.stateId) {
+    try {
+      const hydrated = await getStateProvider().hydrate(sessionId, req.stateId);
+      if (hydrated.cookies && hydrated.cookies.length > 0) {
+        jar = mergeCookies(jar, sanitizeJar(hydrated.cookies), jarMergeUrl);
+      }
+      emit.emit(sessionId, 'log_entry', {
+        tag: 'SYS',
+        message: `[hollow/hydra] State hydrated from stateId: ${req.stateId}`,
+        timestamp: now(),
+      });
+      // TODO: when a real provider is registered, inject
+      // hydrated.localStorage into window.localStorage before scripts run.
+    } catch (err) {
+      console.error('[hollow/hydra] hydrate failed, continuing without it:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Every session save goes through here so the jar is dehydrated back to
+  // the state provider (when one is in play) on every exit path.
+  const persistSession = async (state: SessionState) => {
+    const timings = await saveSession(state);
+    if (req.stateId) {
+      getStateProvider()
+        .dehydrate(sessionId, req.stateId, { cookies: state.cookies ?? [] })
+        .catch(err => console.error('[hollow/hydra] dehydrate error:', err instanceof Error ? err.message : err));
+    }
+    return timings;
+  };
+
+  // Cookies set on a failed fetch (error response, redirect hop) still
+  // belong to the session: persist them against the prior record before
+  // surfacing the error, so the next step presents them.
+  const preserveJarOnFetchError = async (fetchErr: unknown) => {
+    if (fetchErr instanceof NetworkFetchError && fetchErr.cookies) {
+      jar = fetchErr.cookies;
+    }
+    if (priorSession && jar.length > 0) {
+      try {
+        await persistSession({ ...bumpSession(priorSession, priorSession.html), cookies: jar });
+      } catch { /* best effort: the fetch error is the one to surface */ }
+    }
+  };
+
   if (existingSession) {
     html = existingSession.html;
     finalUrl = existingSession.url;
@@ -353,7 +416,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       // Both start immediately — the race drives the decision, not sequential checks.
       const fastRoutePromise: Promise<FastRouteRaw | null> =
         fetchFastRoute(req.url!).catch(() => null);
-      const directFetchPromise = fetchUrl(req.url!); // may throw NetworkFetchError
+      const directFetchPromise = fetchUrl(req.url!, jar); // may throw NetworkFetchError
 
       // Sentinel value: signals that the direct pipeline fetch resolved first.
       const PIPELINE_WON = Symbol('pipeline-won');
@@ -385,8 +448,9 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
             tier: 'mobile-api',
             tokenEstimate: mr.tokenEstimate,
             timings,
+            cookies: jar,
           };
-          await step('8-session-save', () => saveSession(sessionState));
+          await step('8-session-save', () => persistSession(sessionState));
           emit.emit(sessionId, 'dom_delta', { html: '', url: req.url! });
           emit.emit(sessionId, 'gdg_map', { map: mr.gdgMap, confidence: 1.0, tier: 'mobile-api', actionableCount: 0, tokenEstimate: mr.tokenEstimate, timestamp: ts });
           emit.emit(sessionId, 'confidence', { score: 1.0, tier: 'mobile-api', deductions: [], timestamp: ts });
@@ -401,7 +465,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         if (raw.kind === 'cache') {
           console.log(`[hollow/pipeline] 1-race: cache fast-route resolved in ${raceMs}ms — processing HTML`);
           const cached = await step('1c-cache-pipeline', () =>
-            processCachedHtml(raw.cacheResult, req.url!, sessionId, priorSession)
+            processCachedHtml(raw.cacheResult, req.url!, sessionId, priorSession, jar, persistSession)
           );
 
           if (cached.confidence >= RACE_MIN_CONFIDENCE) {
@@ -436,10 +500,24 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         timings.fetch = Date.now() - fetchStart;
         html = fetched.html;
         finalUrl = fetched.finalUrl;
+        jar = fetched.cookies;
         console.log(`[hollow/pipeline] 1-race: direct fetch resolved in ${timings.fetch}ms`);
       } catch (fetchErr) {
         // Direct fetch failed — use cached result as fallback regardless of confidence
         if (cachedFallback && cacheResultMeta) {
+          if (fetchErr instanceof NetworkFetchError && fetchErr.cookies) {
+            jar = fetchErr.cookies;
+            await persistSession({
+              ...(priorSession
+                ? bumpSession(priorSession, cachedFallback.html, req.url!)
+                : newSession(sessionId, req.url!, cachedFallback.html)),
+              gdgMap: cachedFallback.gdgMap,
+              confidence: cachedFallback.confidence,
+              tier: 'cache',
+              tokenEstimate: cachedFallback.tokenEstimate,
+              cookies: jar,
+            });
+          }
           timings.fetch = Date.now() - raceStart;
           timings.total = Date.now() - pipelineStart;
           const source = cacheResultMeta.source === 'bing' ? 'Bing Cache' : 'Wayback Machine';
@@ -456,6 +534,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         }
 
         // No fallback — propagate the error (WAF block, HTTP error, etc.)
+        await preserveJarOnFetchError(fetchErr);
         if (fetchErr instanceof NetworkFetchError) {
           const isWAF = fetchErr.code === 'waf_block';
           const payload = isWAF
@@ -475,11 +554,13 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       emit.emitLog(sessionId, 'SYS', `Fetching ${req.url}`);
       const fetchStart = Date.now();
       try {
-        const fetched = await step('1-fetch-url', () => fetchUrl(req.url!));
+        const fetched = await step('1-fetch-url', () => fetchUrl(req.url!, jar));
         timings.fetch = Date.now() - fetchStart;
         html = fetched.html;
         finalUrl = fetched.finalUrl;
+        jar = fetched.cookies;
       } catch (fetchErr) {
+        await preserveJarOnFetchError(fetchErr);
         if (fetchErr instanceof NetworkFetchError) {
           const isWAF = fetchErr.code === 'waf_block';
           const payload = isWAF
@@ -501,19 +582,6 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     message: `Session initialized. url: ${finalUrl}`,
     timestamp: now(),
   });
-
-  // ── Hydra inlet — hydrate state before any processing ────────────────────────
-  if (req.stateId) {
-    const provider = getStateProvider();
-    await provider.hydrate(sessionId, req.stateId);
-    emit.emit(sessionId, 'log_entry', {
-      tag: 'SYS',
-      message: `[hollow/hydra] State hydrated from stateId: ${req.stateId}`,
-      timestamp: now(),
-    });
-    // TODO: when a real provider is registered, inject hydratedState.cookies into
-    // document.cookie and hydratedState.localStorage into window.localStorage here.
-  }
 
   // ── Bot-challenge / JS-wall detection ───────────────────────────────────────
   // Challenge pages parse cleanly and used to score 0.95. Detect them from
@@ -547,10 +615,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       confidence,
       tier,
       tokenEstimate: textResult.tokenEstimate,
+      cookies: jar,
     };
 
     const saveStart = Date.now();
-    timings.sessionDetail = await step('2t-session-save', () => saveSession({ ...sessionState, timings }));
+    timings.sessionDetail = await step('2t-session-save', () => persistSession({ ...sessionState, timings }));
     timings.session = Date.now() - saveStart;
     timings.total = Date.now() - pipelineStart;
 
@@ -593,8 +662,12 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   // ── Step 2: Happy DOM — parse HTML, execute JS ───────────────────────────────
   const domStart = Date.now();
   const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, timings: domTimings } = await step('2-happy-dom', () =>
-    buildDOM(html, finalUrl)
+    buildDOM(html, finalUrl, { cookies: jar })
   );
+  // Cookies page scripts set via document.cookie join the jar.
+  try {
+    jar = harvestDocumentCookies(jar, document.cookie, finalUrl);
+  } catch { /* harvesting must never break perception */ }
   timings.happydom = Date.now() - domStart;
   timings.parse = domTimings.parseMs;
   timings.jsWait = domTimings.jsWaitMs;
@@ -657,10 +730,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         confidence,
         tier,
         tokenEstimate: vdomResult.tokenEstimate,
+        cookies: jar,
       };
 
       const saveStart = Date.now();
-      timings.sessionDetail = await step('8-session-save', () => saveSession({ ...sessionState, timings }));
+      timings.sessionDetail = await step('8-session-save', () => persistSession({ ...sessionState, timings }));
       timings.session = Date.now() - saveStart;
       timings.total = Date.now() - pipelineStart;
       window.happyDOM.close();
@@ -863,7 +937,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     if (cacheResult) {
       window.happyDOM.close();
       const cached = await step('7b-cache-pipeline', () =>
-        processCachedHtml(cacheResult, finalUrl, sessionId, priorSession)
+        processCachedHtml(cacheResult, finalUrl, sessionId, priorSession, jar, persistSession)
       );
       const cTs = now();
       const source = cacheResult.source === 'bing' ? 'Bing Cache' : 'Wayback Machine';
@@ -890,10 +964,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     confidence,
     tier,
     tokenEstimate: gdg.tokenEstimate,
+    cookies: jar,
   };
 
   const saveStart = Date.now();
-  timings.sessionDetail = await step('8-session-save', () => saveSession({ ...sessionState, timings }));
+  timings.sessionDetail = await step('8-session-save', () => persistSession({ ...sessionState, timings }));
   timings.session = Date.now() - saveStart;
   timings.total = Date.now() - pipelineStart;
 

@@ -7,7 +7,16 @@
  *
  * got-scraping is wired in via dynamic import so it degrades gracefully when
  * the ESM module isn't available in constrained environments (e.g. Vercel edge).
+ *
+ * Redirects are followed manually, one hop at a time, so the session cookie
+ * jar sees every hop: Set-Cookie is captured from each response (including
+ * redirect responses, where login/session cookies usually arrive) and the
+ * Cookie header is recomputed per hop, so cookies are only ever sent to
+ * origins they domain/path match. Cookie values are never logged.
  */
+
+import { captureSetCookies, cookieHeaderForUrl, sanitizeJar } from './cookies';
+import type { StoredCookie } from './types';
 
 const CHROME_HEADERS = {
   'User-Agent':
@@ -43,6 +52,35 @@ function isWAFBlock(html: string): boolean {
   return WAF_PATTERN.test(html.slice(0, 512));
 }
 
+const MAX_REDIRECTS = 20;
+const FETCH_DEADLINE_MS = 15_000;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * SSRF guard for every hop, initial URL and redirect targets alike: only
+ * http(s), and never loopback / private / link-local literal hosts. The
+ * perceive route applies the same check to the entry URL; enforcing it
+ * here too covers act navigation and redirect chains. (DNS rebinding is
+ * out of scope for this check, as before.)
+ */
+function assertFetchableUrl(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new NetworkFetchError('fetch_failed', undefined, 'Invalid URL');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const privateHost =
+    host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') ||
+    /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
+    host === '::1' || host === '0.0.0.0';
+  if (!['http:', 'https:'].includes(parsed.protocol) || privateHost) {
+    throw new NetworkFetchError('fetch_failed', undefined, 'URL not allowed');
+  }
+}
+
 // ─── Structured network errors ────────────────────────────────────────────────
 
 export class NetworkFetchError extends Error {
@@ -50,6 +88,8 @@ export class NetworkFetchError extends Error {
     public readonly code: 'fetch_failed' | 'waf_block',
     public readonly statusCode?: number,
     message?: string,
+    /** Jar after capturing any Set-Cookie seen before the failure. */
+    public readonly cookies?: StoredCookie[],
   ) {
     super(message ?? code);
     this.name = 'NetworkFetchError';
@@ -61,27 +101,118 @@ export interface FetchResult {
   finalUrl: string;
   statusCode: number;
   usedGotScraping: boolean;
+  /** Session jar after capturing Set-Cookie from every hop. */
+  cookies: StoredCookie[];
 }
 
-// ─── Minimal-header retry ────────────────────────────────────────────────────
+// ─── Single-hop transports ────────────────────────────────────────────────────
 
-async function fetchMinimal(url: string): Promise<FetchResult> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const res = await fetch(url, {
-      headers: MINIMAL_HEADERS as HeadersInit,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
+interface HopResult {
+  statusCode: number;
+  body: string;
+  location?: string;
+  setCookies: string[];
+}
+
+type HopFn = (url: string, headers: Record<string, string>, deadlineMs: number) => Promise<HopResult>;
+
+function nativeHop(baseHeaders: Record<string, string>): HopFn {
+  return async (url, headers, deadlineMs) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(1, deadlineMs));
+    try {
+      const res = await fetch(url, {
+        headers: { ...baseHeaders, ...headers } as HeadersInit,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      const setCookies =
+        typeof res.headers.getSetCookie === 'function'
+          ? res.headers.getSetCookie()
+          : [res.headers.get('set-cookie')].filter((v): v is string => !!v);
+      return {
+        statusCode: res.status,
+        body: await res.text(),
+        location: res.headers.get('location') ?? undefined,
+        setCookies,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+async function gotScrapingHop(
+  url: string,
+  headers: Record<string, string>,
+  deadlineMs: number,
+): Promise<HopResult> {
+  const { gotScraping } = await import('got-scraping');
+  const response = await gotScraping({
+    url,
+    headers: { ...CHROME_HEADERS, ...headers },
+    followRedirect: false,
+    throwHttpErrors: false,
+    timeout: { request: Math.max(1, deadlineMs) },
+  });
+  const rawSetCookie = response.headers['set-cookie'];
+  return {
+    statusCode: response.statusCode,
+    body: response.body,
+    location: response.headers.location,
+    setCookies: Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [],
+  };
+}
+
+// ─── Redirect-following fetch with cookie capture ─────────────────────────────
+
+async function fetchWithCookies(
+  startUrl: string,
+  jar: StoredCookie[],
+  hop: HopFn,
+  usedGotScraping: boolean,
+): Promise<FetchResult> {
+  let currentUrl = startUrl;
+  let cookies = jar;
+  const deadline = Date.now() + FETCH_DEADLINE_MS;
+
+  for (let redirects = 0; ; redirects++) {
+    assertFetchableUrl(currentUrl);
+    const cookieHeader = cookieHeaderForUrl(cookies, currentUrl);
+    const headers: Record<string, string> = cookieHeader ? { Cookie: cookieHeader } : {};
+
+    let result: HopResult;
+    try {
+      result = await hop(currentUrl, headers, deadline - Date.now());
+    } catch (err) {
+      if (err instanceof NetworkFetchError) throw err;
+      const message = err instanceof Error ? err.message : String(err);
+      throw new NetworkFetchError('fetch_failed', undefined, `Fetch failed: ${message}`, cookies);
+    }
+
+    cookies = captureSetCookies(cookies, result.setCookies, currentUrl);
+
+    if (REDIRECT_STATUSES.has(result.statusCode) && result.location) {
+      if (redirects >= MAX_REDIRECTS) {
+        throw new NetworkFetchError('fetch_failed', result.statusCode, 'Too many redirects', cookies);
+      }
+      let next: string;
+      try {
+        next = new URL(result.location, currentUrl).toString();
+      } catch {
+        throw new NetworkFetchError('fetch_failed', result.statusCode, 'Invalid redirect location', cookies);
+      }
+      currentUrl = next;
+      continue;
+    }
+
     return {
-      html: await res.text(),
-      finalUrl: res.url || url,
-      statusCode: res.status,
-      usedGotScraping: false,
+      html: result.body,
+      finalUrl: currentUrl,
+      statusCode: result.statusCode,
+      usedGotScraping,
+      cookies,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -93,22 +224,26 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
       'fetch_failed',
       result.statusCode,
       `Site returned HTTP ${result.statusCode}`,
+      result.cookies,
     );
   }
 
   if (isWAFBlock(result.html)) {
     console.log('[hollow/network] WAF block detected, retrying with minimal headers');
-    const retry = await fetchMinimal(url);
+    // The retry starts from the jar as updated by the blocked response, so
+    // any cookie the WAF set is presented on the retry, as a browser would.
+    const retry = await fetchWithCookies(url, result.cookies, nativeHop(MINIMAL_HEADERS), false);
 
     if (retry.statusCode >= 400) {
       throw new NetworkFetchError(
         'fetch_failed',
         retry.statusCode,
         `Site returned HTTP ${retry.statusCode}`,
+        retry.cookies,
       );
     }
     if (isWAFBlock(retry.html)) {
-      throw new NetworkFetchError('waf_block', undefined, 'WAF blocked the request');
+      throw new NetworkFetchError('waf_block', undefined, 'WAF blocked the request', retry.cookies);
     }
     return retry;
   }
@@ -123,8 +258,16 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
  * Tries got-scraping first (real TLS fingerprint), falls back to native fetch.
  * On HTTP errors or WAF blocks, throws NetworkFetchError.
  * WAF blocks are retried once with minimal headers before giving up.
+ *
+ * `jar` is the session's cookie jar: matching cookies are sent on every hop
+ * and Set-Cookie from every hop is captured into the returned jar (also
+ * attached to NetworkFetchError, so cookies set on an error response or a
+ * redirect before a failure are not lost).
  */
-export async function fetchUrl(url: string): Promise<FetchResult> {
+export async function fetchUrl(url: string, jar: StoredCookie[] = []): Promise<FetchResult> {
+  const cookies = sanitizeJar(jar);
+  assertFetchableUrl(url);
+
   // Attempt got-scraping for proper TLS fingerprinting. It does not honor
   // HTTP(S)_PROXY env vars, and a proxied environment makes its direct TLS
   // socket fail with an unhandled EPROTO that crashes the process, so skip
@@ -134,49 +277,21 @@ export async function fetchUrl(url: string): Promise<FetchResult> {
     process.env.HTTP_PROXY || process.env.http_proxy ||
     process.env.ALL_PROXY || process.env.all_proxy
   );
+  let jarAfterGotFailure = cookies;
   try {
     if (proxyConfigured) throw new Error('proxy configured, skipping got-scraping');
-    const { gotScraping } = await import('got-scraping');
-    const response = await gotScraping({
-      url,
-      headers: CHROME_HEADERS,
-      followRedirect: true,
-      timeout: { request: 15_000 },
-    });
-    const result: FetchResult = {
-      html: response.body,
-      finalUrl: response.url,
-      statusCode: response.statusCode,
-      usedGotScraping: true,
-    };
+    const result = await fetchWithCookies(url, cookies, gotScrapingHop, true);
     return await validateAndRetry(result, url);
   } catch (err) {
-    if (err instanceof NetworkFetchError) throw err;
-    // got-scraping unavailable or threw — fall back to native fetch
+    // Terminal HTTP outcomes (WAF block, HTTP error, redirect loop) and
+    // guard rejections do not get a second attempt with native fetch;
+    // only transport failures do, as before.
+    if (err instanceof NetworkFetchError && (err.code === 'waf_block' || err.statusCode !== undefined || !err.cookies)) throw err;
+    if (err instanceof NetworkFetchError && err.cookies) jarAfterGotFailure = err.cookies;
+    // got-scraping unavailable or threw — fall back to native fetch, keeping
+    // any cookies captured before it failed.
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-
-  try {
-    const response = await fetch(url, {
-      headers: CHROME_HEADERS as HeadersInit,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-
-    const result: FetchResult = {
-      html: await response.text(),
-      finalUrl: response.url || url,
-      statusCode: response.status,
-      usedGotScraping: false,
-    };
-    return await validateAndRetry(result, url);
-  } catch (err) {
-    if (err instanceof NetworkFetchError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    throw new NetworkFetchError('fetch_failed', undefined, `Fetch failed: ${message}`);
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = await fetchWithCookies(url, jarAfterGotFailure, nativeHop(CHROME_HEADERS), false);
+  return validateAndRetry(result, url);
 }

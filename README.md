@@ -274,7 +274,17 @@ GET /api/search?q=best+coffee+victoria+bc
 
 **DELETE /session/:sessionId** — close session, free Redis state
 
-`stateId` is the Hydra inlet — an optional hook for injecting cookies, auth tokens, and localStorage before the pipeline runs.
+Sessions carry a cookie jar. `Set-Cookie` is captured on every fetch
+(including redirect hops), stored with the session in Redis, and sent
+back on later perceives, acts, and searches in the same session,
+scoped by domain and path with expired cookies dropped. Non-HttpOnly
+cookies are injected into `document.cookie` before page scripts run;
+HttpOnly cookies travel in request headers only. The jar is capped,
+dies with the session TTL, and cookie values are never logged or
+returned in API responses. `GET /api/search` accepts an optional
+`sessionId` to search inside an existing session.
+
+`stateId` is the Hydra inlet — an optional hook for injecting cookies, auth tokens, and localStorage before the pipeline runs. Hydrated cookies merge into the session jar before the fetch, and the updated jar is dehydrated back after it.
 
 ---
 

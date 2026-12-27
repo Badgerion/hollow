@@ -16,6 +16,7 @@ import { getEmitter } from '@/lib/hollow/sse-emitter';
 import { findFiberRoots, findFiberById } from '@/lib/hollow/vdom';
 import type { ActRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
+import { harvestDocumentCookies, sanitizeJar } from '@/lib/hollow/cookies';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   // Act was previously unlimited. Same three-layer design as perceive,
@@ -53,17 +54,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Load the persisted DOM and apply the action
     // Act needs real click handlers, so external bundles load here even on
     // SSR-rich pages where perceive skips them for speed.
-    const { window, document, vitality } = await buildDOM(session.html, session.url, { externalResources: 'full' });
+    const { window, document, vitality } = await buildDOM(session.html, session.url, { externalResources: 'full', cookies: session.cookies });
     const jsErrors = vitality.getErrors();
 
     const action = body.action;
 
     // ── Apply the action to the DOM ─────────────────────────────────────────
     if (action.type === 'navigate' && action.url) {
-      // Navigate: treat as a new perceive with the new URL
+      // Navigate: treat as a new perceive with the new URL. Cookies the
+      // current page's scripts set ride along into the session jar.
+      const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
       window.happyDOM.close();
       return NextResponse.json(
-        await perceive({ url: action.url, sessionId: body.sessionId }),
+        await perceive({ url: action.url, sessionId: body.sessionId, cookies: jar }),
         { status: 200, headers: verdict.headers }
       );
     }
@@ -134,9 +137,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         const href = target.getAttribute?.('href');
         if (href && !href.startsWith('#') && !href.startsWith('javascript:')) {
           const targetUrl = new URL(href, session.url).toString();
+          const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
           window.happyDOM.close();
           return NextResponse.json(
-            await perceive({ url: targetUrl, sessionId }),
+            await perceive({ url: targetUrl, sessionId, cookies: jar }),
             { status: 200, headers: verdict.headers }
           );
         }
@@ -156,6 +160,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Capture the mutated DOM before closing. Re-perceiving by URL alone
     // would refetch the original page and discard fill/click state.
     const mutatedHtml = document.documentElement?.outerHTML ?? session.html;
+    const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
     window.happyDOM.close();
 
     const intervention = body.intervention;
@@ -163,6 +168,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       html: mutatedHtml,
       url: session.url,
       sessionId,
+      cookies: jar,
     });
 
     // Surface any intervention in the response for Matrix Mirror
