@@ -25,7 +25,8 @@
     "test:chooser": "tsx scripts/test-chooser.ts",
     "test:prune": "tsx scripts/test-prune.ts",
     "test:screenshot": "tsx scripts/test-screenshot.ts",
-    "test:indexeddb": "tsx scripts/test-indexeddb.ts"
+    "test:indexeddb": "tsx scripts/test-indexeddb.ts",
+    "test:mirror-nav": "tsx scripts/test-mirror-nav.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

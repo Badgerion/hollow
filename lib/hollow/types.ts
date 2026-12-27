@@ -329,6 +329,9 @@ export interface LiveConnectionRecord {
 
 export interface HollowPerceiveResult {
   sessionId: string;
+  /** Final URL after redirects: where the session actually landed.
+   * Clients (Mirror address bar) must not guess this from the input. */
+  url?: string;
   gdgMap: string;
   domDelta: string;
   confidence: number;
@@ -374,6 +377,10 @@ export interface PerceiveRequest {
    * instead of silently acting on a stale checkpoint.
    */
   expectedVersion?: number;
+  /** Force a network refetch even when url matches the session checkpoint
+   * (Mirror refresh). Without this, perceiving the session's own URL
+   * resumes the checkpoint and never touches the network. */
+  refresh?: boolean;
   /** Skip network fetch — parse this HTML directly. Useful for testing or pre-fetched content. */
   html?: string;
   /** Hydra hook — opaque state ID passed to the registered StateProvider for hydrate/dehydrate. */

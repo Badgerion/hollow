@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { normalizeNavInput, resolveHref, pushHistory, backTarget, forwardTarget, emptyHistory, type NavHistory } from './nav';
 
 /* ─── Types ──────────────────────────────────────────────────────────────────── */
 
@@ -210,11 +211,6 @@ function confColor(s: number) {
 
 function uid() { return `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 
-function looksLikeUrl(s: string) {
-  const t = s.trim();
-  return t.startsWith('http://') || t.startsWith('https://');
-}
-
 function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme = SKIN_THEMES[0]): string {
   const baseTag = sessionUrl && sessionUrl !== '—' ? `<base href="${sessionUrl}">` : '';
   /* Ghost DOM base skin. Two layers, both zero-specificity via :where()
@@ -258,7 +254,10 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
 </style>`;
   const script = `<script>
 (function(){
-  var SEL='a[href],button,input,select,textarea,[role="button"],[onclick],[tabindex]:not([tabindex="-1"])';
+  /* Must match the server act selector exactly (lib/hollow/act.ts
+     interactiveElements) or badge IDs point at different elements
+     server-side. Every match gets an ID, visible or not. */
+  var SEL='a, button, input:not([type="hidden"]), select, textarea, [role], [onclick], [tabindex]';
   function applySkinIfUnstyled(){
     if(!document.body)return;
     /* Three signals must agree, because body alone lies: BBC reports a
@@ -297,32 +296,85 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
       document.documentElement.classList.add('hollow-skin');
     }
   }
+  function idOf(el){
+    if(!el||!el.getAttribute)return null;
+    var v=el.getAttribute('data-hollow-id');
+    return v?parseInt(v,10):null;
+  }
+  function gatherForm(form,submitter){
+    var fields=[];
+    Array.from(form.elements||[]).forEach(function(f){
+      if(!f.name||f.disabled)return;
+      var type=(f.type||'').toLowerCase();
+      if(type==='file'||type==='submit'||type==='button'||type==='image'||type==='reset')return;
+      if((type==='checkbox'||type==='radio')&&!f.checked)return;
+      fields.push({name:f.name,value:f.value==null?'':String(f.value),type:type,hollowId:idOf(f)});
+    });
+    var action=form.action||window.location.href;
+    window.parent.postMessage({type:'hollow-submit',method:(form.method||'get').toLowerCase(),
+      action:action,fields:fields,submitterId:idOf(submitter),
+      target:form.getAttribute('target')||null},'*');
+  }
   function init(){
     applySkinIfUnstyled();
     var els=Array.from(document.querySelectorAll(SEL));
     els.forEach(function(el,i){
+      el.setAttribute('data-hollow-id',i+1);
+      var tag=el.tagName.toLowerCase();
+      if(tag==='input'||tag==='select'||tag==='textarea')return;
       var r=el.getBoundingClientRect();if(r.width===0&&r.height===0)return;
       var b=document.createElement('span');
-      b.textContent=i+1;b.setAttribute('data-hid',i+1);b.setAttribute('data-hollow-id',i+1);
-      el.setAttribute('data-hollow-id',i+1);
+      b.textContent=i+1;b.setAttribute('data-hid',i+1);
       b.style.cssText='position:absolute;top:0;left:0;background:#0d9488;color:#fff;font:700 9px/1 monospace;padding:1px 4px;border-radius:2px;z-index:2147483647;pointer-events:none;white-space:nowrap;';
       var s=window.getComputedStyle(el);
       if(s.position==='static')el.style.position='relative';
       el.style.zIndex=el.style.zIndex||'1';el.appendChild(b);
     });
     document.addEventListener('click',function(e){
-      var el=e.target.closest('a,button,[role="button"]');if(!el)return;
-      var hollowId=el.dataset&&el.dataset.hollowId?parseInt(el.dataset.hollowId):null;
-      var href=el.getAttribute('href')||null;
+      var el=e.target.closest('a,button,[role="button"],input[type="submit"],input[type="button"],input[type="image"]');
+      if(!el)return;
+      var type=(el.type||'').toLowerCase();
+      /* Submit controls go through the form path so typed values ride along. */
+      if(el.form&&(type==='submit'||type==='image'||(el.tagName==='BUTTON'&&(!type||type==='submit')))){
+        e.preventDefault();gatherForm(el.form,el);return;
+      }
+      var hollowId=idOf(el);
+      var href=el.tagName==='A'?(el.href||el.getAttribute('href')):null;
       if(!hollowId&&!href)return;
       e.preventDefault();
-      window.parent.postMessage({type:'hollow-click',hollowId:hollowId,href:href,text:(el.textContent||'').trim().slice(0,80)},'*');
+      window.parent.postMessage({type:'hollow-click',hollowId:hollowId,href:href,
+        target:el.getAttribute('target')||null,
+        newTab:!!(e.metaKey||e.ctrlKey||e.shiftKey||e.button===1),
+        text:(el.textContent||el.value||'').trim().slice(0,80)},'*');
+    },true);
+    /* The iframe sandbox has no allow-forms, so native submission is
+       blocked: intercept submit and Enter and hand the form to the
+       parent, which navigates (GET) or fills + submits (POST). */
+    document.addEventListener('submit',function(e){
+      e.preventDefault();gatherForm(e.target,e.submitter||null);
+    },true);
+    document.addEventListener('keydown',function(e){
+      if(e.key!=='Enter')return;
+      var el=e.target;
+      if(!el||el.tagName!=='INPUT')return;
+      var type=(el.type||'text').toLowerCase();
+      if(type==='checkbox'||type==='radio'||type==='file'||type==='submit'||type==='button')return;
+      e.preventDefault();
+      if(el.form)gatherForm(el.form,null);
+      else if(el.value)window.parent.postMessage({type:'hollow-search',query:el.value},'*');
     },true);
     window.addEventListener('message',function(e){
-      if(!e.data||e.data.type!=='hollow:highlight')return;
-      document.querySelectorAll('[data-hollow-active]').forEach(function(el){el.removeAttribute('data-hollow-active');el.style.outline='';el.style.outlineOffset='';});
-      var t=els[e.data.id-1];
-      if(t){t.setAttribute('data-hollow-active','1');t.style.outline='2px solid #0d9488';t.style.outlineOffset='2px';t.scrollIntoView({behavior:'smooth',block:'center'});}
+      if(!e.data)return;
+      if(e.data.type==='hollow:highlight'){
+        document.querySelectorAll('[data-hollow-active]').forEach(function(el){el.removeAttribute('data-hollow-active');el.style.outline='';el.style.outlineOffset='';});
+        var t=Array.from(document.querySelectorAll(SEL))[e.data.id-1];
+        if(t){t.setAttribute('data-hollow-active','1');t.style.outline='2px solid #0d9488';t.style.outlineOffset='2px';t.scrollIntoView({behavior:'smooth',block:'center'});}
+      }
+      if(e.data.type==='hollow:scrollTo'){
+        var target=document.getElementById(e.data.hash)||document.querySelector('[name="'+e.data.hash+'"]');
+        if(target)target.scrollIntoView({behavior:'smooth',block:'start'});
+        else window.scrollTo({top:0,behavior:'smooth'});
+      }
     });
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
@@ -346,6 +398,7 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
 
 interface PerceiveResult {
   sessionId: string;
+  url?: string;
   gdgMap?: string;
   domDelta?: string;
   confidence?: number;
@@ -364,27 +417,30 @@ function stashResult(url: string, r: PerceiveResult): void {
   } catch { /* storage full or unavailable, SSE/polling still apply */ }
 }
 
-async function callPerceive(input: string, sessionId?: string): Promise<PerceiveResult> {
-  const body: Record<string, string> = looksLikeUrl(input) ? { url: input.trim() } : { html: input.trim() };
+async function callPerceive(input: string, sessionId?: string, refresh = false): Promise<PerceiveResult> {
+  const url = normalizeNavInput(input) ?? input.trim();
+  const body: Record<string, unknown> = { url };
   if (sessionId) body.sessionId = sessionId;
+  if (refresh) body.refresh = true;
   const res = await fetch('/api/perceive', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
   const result = json as PerceiveResult;
-  if (looksLikeUrl(input)) stashResult(input.trim(), result);
+  stashResult(result.url ?? url, result);
   return result;
 }
 
-async function callAct(sessionId: string, action: { type: string; elementId?: number; url?: string }): Promise<PerceiveResult | null> {
+async function callAct(sessionId: string, action: { type: string; elementId?: number; url?: string; value?: string }): Promise<PerceiveResult> {
   const res = await fetch('/api/act', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, action }),
   });
-  if (!res.ok) return null;
-  const result = await res.json() as PerceiveResult;
-  if (result.sessionId) stashResult(action.url ?? '', result);
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  const result = json as PerceiveResult;
+  if (result.sessionId) stashResult(result.url ?? action.url ?? '', result);
   return result;
 }
 
@@ -815,12 +871,18 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   const [showQR, setShowQR] = useState(false);
   const [themeId, setThemeId] = useState<SkinThemeId>('dark');
   const [navInput, setNavInput] = useState('');
-  const [navLoading, setNavLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [navError, setNavError] = useState<string | null>(null);
+  const [history, setHistory] = useState<NavHistory>(emptyHistory);
   const [hovTl, setHovTl] = useState(false);
   const [winPos, setWinPos] = useState({ x: 0, y: 0 });
 
   const logRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const busyRef = useRef(false);
+  const navFocusedRef = useRef(false);
+  const historyRef = useRef<NavHistory>(emptyHistory);
+  const currentUrlRef = useRef('—');
   const dragRef = useRef<{ sx: number; sy: number; ix: number; iy: number } | null>(null);
 
   /* Drag */
@@ -843,10 +905,21 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     });
   }, []);
 
+  const recordHistory = useCallback((url: string) => {
+    historyRef.current = pushHistory(historyRef.current, url);
+    setHistory(historyRef.current);
+  }, []);
+
   /* Render a perceive/act result directly, no server session needed */
   const applyResult = useCallback((url: string, r: PerceiveResult) => {
     if (r.domDelta) setDomHtml(r.domDelta);
-    if (url) setCurrentUrl(url);
+    const finalUrl = r.url || url;
+    if (finalUrl) {
+      setCurrentUrl(finalUrl);
+      currentUrlRef.current = finalUrl;
+      if (!navFocusedRef.current) setNavInput(finalUrl);
+      recordHistory(finalUrl);
+    }
     if (r.confidence != null) setConfidence(r.confidence);
     if (r.tier) setTier(r.tier);
     setStatus('connected');
@@ -859,7 +932,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
         dedupKey: `gdg:${r.gdgMap.slice(0, 64)}`,
       });
     }
-  }, [addEntry]);
+  }, [addEntry, recordHistory]);
 
   /* On mount, render the stashed perceive result for this session */
   useEffect(() => {
@@ -890,12 +963,11 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   /* Auto-scroll log */
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [log]);
 
-  /* Populate URL bar when session URL becomes known */
+  /* Address bar mirrors the current URL unless the user is editing it */
   useEffect(() => {
-    const url = currentUrl !== '—' ? currentUrl : null;
-    if (url && !navInput) setNavInput(url);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabs, sessionId, currentUrl]);
+    currentUrlRef.current = currentUrl;
+    if (currentUrl !== '—' && !navFocusedRef.current) setNavInput(currentUrl);
+  }, [currentUrl]);
 
   /* Auto-start: load Brave Search immediately when no session is provided */
   useEffect(() => {
@@ -903,7 +975,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     let cancelled = false;
     callPerceive(DEFAULT_URL).then(r => {
       if (!cancelled) window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
-    }).catch(() => { /* leave StartPanel visible on failure */ });
+    }).catch((e) => { setNavError(`Default page failed to load: ${e instanceof Error ? e.message : String(e)}. Enter an address below.`); });
     return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -931,24 +1003,144 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  /* Ghost DOM click interception */
+  /* Central navigation: every path (address bar, link click, form,
+     back/forward, refresh) goes through here so loading, errors,
+     history and the address bar stay consistent. Results are applied
+     directly; SSE is only for agent-driven changes. */
+  const navigateTo = useCallback(async (
+    target: string,
+    opts: { refresh?: boolean; historyIndex?: number; label?: string } = {},
+  ): Promise<boolean> => {
+    if (!sessionId || busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(opts.label ?? target);
+    setNavError(null);
+    try {
+      const r = await callPerceive(target, sessionId, opts.refresh);
+      if (opts.historyIndex !== undefined) {
+        historyRef.current = { ...historyRef.current, index: opts.historyIndex };
+        setHistory(historyRef.current);
+      }
+      applyResult(target, r);
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setNavError(`Could not load ${target}: ${msg}`);
+      addEntry({ tag: 'ERR', message: `Navigate failed: ${msg}`, timestamp: new Date().toISOString() });
+      return false;
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+    }
+  }, [sessionId, applyResult, addEntry]);
+
+  /* Ghost DOM click / form / search interception */
   useEffect(() => {
     if (!sessionId) return;
     const handler = async (e: MessageEvent) => {
-      if (e.data?.type !== 'hollow-click') return;
-      const { hollowId, href, text } = e.data as { hollowId: number | null; href: string | null; text: string };
-      if (hollowId) {
-        addEntry({ tag: 'ACT', message: `Ghost click → #${hollowId}${text ? ` "${text}"` : ''}`, timestamp: new Date().toISOString() });
-        await callAct(sessionId, { type: 'click', elementId: hollowId });
-      } else if (href) {
-        const abs = href.startsWith('http') ? href : currentUrl !== '—' ? new URL(href, currentUrl).toString() : href;
+      if (e.source !== iframeRef.current?.contentWindow) return;
+      const data = e.data as { type?: string } | null;
+      if (!data?.type?.startsWith('hollow-')) return;
+
+      if (data.type === 'hollow-search') {
+        const q = (data as { query: string }).query;
+        await navigateTo(normalizeNavInput(q) ?? q, { label: `Searching "${q}"` });
+        return;
+      }
+
+      if (data.type === 'hollow-submit') {
+        const { method, action, fields, submitterId } = data as {
+          method: string; action: string;
+          fields: { name: string; value: string; type: string; hollowId: number | null }[];
+          submitterId: number | null;
+        };
+        const actionUrl = resolveHref(action, currentUrlRef.current) ?? action;
+        if (method === 'get') {
+          const url = new URL(actionUrl);
+          url.search = '';
+          for (const f of fields) url.searchParams.append(f.name, f.value);
+          addEntry({ tag: 'SYS', message: `Form GET → ${url.toString()}`, timestamp: new Date().toISOString() });
+          await navigateTo(url.toString(), { label: 'Submitting form' });
+          return;
+        }
+        if (busyRef.current) return;
+        busyRef.current = true;
+        setBusy('Submitting form');
+        setNavError(null);
+        try {
+          let result: PerceiveResult | null = null;
+          for (const f of fields) {
+            if (f.hollowId && !['checkbox', 'radio', 'hidden'].includes(f.type)) {
+              result = await callAct(sessionId, { type: 'fill', elementId: f.hollowId, value: f.value });
+            }
+          }
+          if (submitterId) {
+            result = await callAct(sessionId, { type: 'submit', elementId: submitterId });
+          }
+          if (result) applyResult(actionUrl, result);
+          else setNavError('Form has no submit control hollow can press.');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setNavError(`Form submit failed: ${msg}`);
+          addEntry({ tag: 'ERR', message: `Form submit failed: ${msg}`, timestamp: new Date().toISOString() });
+        } finally {
+          busyRef.current = false;
+          setBusy(null);
+        }
+        return;
+      }
+
+      if (data.type !== 'hollow-click') return;
+      const { hollowId, href, target, newTab, text } = data as {
+        hollowId: number | null; href: string | null;
+        target: string | null; newTab: boolean; text: string;
+      };
+      const base = currentUrlRef.current !== '—' ? currentUrlRef.current : null;
+      const abs = resolveHref(href, base);
+      if (href && href.trim().startsWith('#')) {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'hollow:scrollTo', hash: href.trim().slice(1) }, '*');
+        return;
+      }
+      if (abs) {
+        if (newTab || target === '_blank') {
+          const win = window.open('about:blank', '_blank');
+          try {
+            const r = await callPerceive(abs);
+            const dest = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
+            if (win) win.location.href = dest;
+            else await navigateTo(abs);
+          } catch (err) {
+            win?.close();
+            setNavError(`Could not open ${abs}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          return;
+        }
         addEntry({ tag: 'SYS', message: `Ghost nav → ${abs}`, timestamp: new Date().toISOString() });
-        await callPerceive(abs, sessionId);
+        await navigateTo(abs, { label: text ? `Opening "${text}"` : abs });
+        return;
+      }
+      if (hollowId && !busyRef.current) {
+        busyRef.current = true;
+        setBusy(text ? `Clicking "${text}"` : `Clicking #${hollowId}`);
+        setNavError(null);
+        addEntry({ tag: 'ACT', message: `Ghost click → #${hollowId}${text ? ` "${text}"` : ''}`, timestamp: new Date().toISOString() });
+        try {
+          const r = await callAct(sessionId, { type: 'click', elementId: hollowId });
+          applyResult(base ?? '', r);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setNavError(`Click failed: ${msg}`);
+          addEntry({ tag: 'ERR', message: `Click failed: ${msg}`, timestamp: new Date().toISOString() });
+        } finally {
+          busyRef.current = false;
+          setBusy(null);
+        }
       }
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [sessionId, currentUrl, addEntry, applyResult]);
+  }, [sessionId, navigateTo, applyResult, addEntry]);
 
   /* SSE + polling fallback */
   useEffect(() => {
@@ -977,7 +1169,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
           if (!pollingFoundLogged) { pollingFoundLogged = true; addEntry({ tag: 'SYS', message: 'Session found. Polling active.', timestamp: new Date().toISOString() }); }
           lastUpdatedAt = d.updatedAt;
           if (d.html) setDomHtml(d.html);
-          if (d.url) setCurrentUrl(d.url);
+          if (d.url) { setCurrentUrl(d.url); recordHistory(d.url); }
           if (d.confidence != null) setConfidence(d.confidence);
           if (d.tier) setTier(d.tier as Tier);
           if (d.gdgMap) {
@@ -1025,7 +1217,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     });
     sse.addEventListener('dom_delta', (e: MessageEvent) => {
       clearTimeout(watchdog); stopPolling(); hasData = true; setStatus('connected');
-      const d = JSON.parse(e.data); setDomHtml(d.html); if (d.url) setCurrentUrl(d.url);
+      const d = JSON.parse(e.data); setDomHtml(d.html); if (d.url) { setCurrentUrl(d.url); recordHistory(d.url); }
     });
     sse.addEventListener('tier', (e: MessageEvent) => { const d = JSON.parse(e.data); setTier(d.tier as Tier); });
     sse.addEventListener('js_errors', (e: MessageEvent) => {
@@ -1049,29 +1241,46 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
       }
     };
     return () => { clearTimeout(watchdog); stopPolling(); sse.close(); };
-  }, [sessionId, addEntry]);
+  }, [sessionId, addEntry, recordHistory]);
 
   /* Handlers */
   async function handleNavigate() {
-    const v = navInput.trim(); if (!v || navLoading || !sessionId) return;
-    setNavLoading(true);
-    addEntry({ tag: 'SYS', message: `Navigating to: ${v}`, timestamp: new Date().toISOString() });
-    try { const r = await callPerceive(v, sessionId); applyResult(v, r); setNavInput(''); }
-    catch (e) { addEntry({ tag: 'ERR', message: `Navigate failed: ${e instanceof Error ? e.message : String(e)}`, timestamp: new Date().toISOString() }); }
-    finally { setNavLoading(false); }
+    const target = normalizeNavInput(navInput);
+    if (!target || busy) return;
+    navFocusedRef.current = false;
+    addEntry({ tag: 'SYS', message: `Navigating to: ${target}`, timestamp: new Date().toISOString() });
+    await navigateTo(target);
   }
 
   async function handleRefresh() {
-    if (!sessionId || currentUrl === '—') return;
+    if (!sessionId || currentUrl === '—' || busy) return;
     addEntry({ tag: 'SYS', message: `Refreshing: ${currentUrl}`, timestamp: new Date().toISOString() });
-    const r = await callPerceive(currentUrl, sessionId); applyResult(currentUrl, r);
+    await navigateTo(currentUrl, { refresh: true, label: 'Refreshing' });
+  }
+
+  async function handleBack() {
+    const target = backTarget(historyRef.current);
+    if (!target || busy) return;
+    await navigateTo(target, { historyIndex: historyRef.current.index - 1, label: 'Going back' });
+  }
+
+  async function handleForward() {
+    const target = forwardTarget(historyRef.current);
+    if (!target || busy) return;
+    await navigateTo(target, { historyIndex: historyRef.current.index + 1, label: 'Going forward' });
   }
 
   async function handleNewTab() {
+    if (busy) return;
+    setBusy('Opening new tab');
+    setNavError(null);
     try {
       const r = await callPerceive(DEFAULT_URL);
       window.location.href = `/mirror?session=${encodeURIComponent(r.sessionId)}`;
-    } catch { /* silent */ }
+    } catch (e) {
+      setNavError(`New tab failed: ${e instanceof Error ? e.message : String(e)}`);
+      setBusy(null);
+    }
   }
 
   function submitIntervention() {
@@ -1094,7 +1303,6 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
     : sessionId ? `${sessionId.slice(5, 13)}…` : 'Hollow';
   const theme = themeById(themeId);
   const iframeContent = domHtml ? injectHollowScript(domHtml, currentUrl !== '—' ? currentUrl : undefined, theme) : null;
-  const displayPlaceholder = currentUrl !== '—' ? currentUrl : 'https://';
 
   /* Pill style */
   const pill: React.CSSProperties = {
@@ -1131,6 +1339,14 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
         }
         .connect-pulse { animation: pulse-teal 2s ease 3; }
         .connect-btn:hover { background: #00b894 !important; transform: scale(1.02); }
+        @keyframes hollow-progress {
+          0% { transform: translateX(-100%); }
+          100% { transform: translateX(350%); }
+        }
+        @keyframes hollow-spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
+        }
       `}</style>
 
       <Wallpaper theme={theme} />
@@ -1245,18 +1461,25 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
           </div>
 
           {/* ── Nav bar ───────────────────────────────────────────────── */}
-          <div style={{ height: 40, flexShrink: 0, background: '#161618', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 12px', gap: 8 }}>
-            <button disabled style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.2)', fontSize: 16, cursor: 'default', padding: '0 2px', lineHeight: 1 }}>←</button>
-            <button disabled style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.2)', fontSize: 16, cursor: 'default', padding: '0 2px', lineHeight: 1 }}>→</button>
+          <div style={{ height: 40, flexShrink: 0, background: '#161618', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 12px', gap: 8, position: 'relative' }}>
             <button
-              onClick={handleRefresh}
-              style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.6)', fontSize: 17, cursor: 'pointer', padding: '0 2px', lineHeight: 1, transition: 'transform 0.35s ease' }}
-              onMouseEnter={e => { (e.currentTarget as HTMLElement).style.transform = 'rotate(360deg)'; }}
-              onMouseLeave={e => { (e.currentTarget as HTMLElement).style.transform = 'rotate(0deg)'; }}
+              onClick={handleBack} disabled={!backTarget(history) || !!busy}
+              title="Back" aria-label="Back"
+              style={{ background: 'none', border: 'none', color: backTarget(history) && !busy ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.2)', fontSize: 16, cursor: backTarget(history) && !busy ? 'pointer' : 'default', padding: '0 2px', lineHeight: 1 }}
+            >←</button>
+            <button
+              onClick={handleForward} disabled={!forwardTarget(history) || !!busy}
+              title="Forward" aria-label="Forward"
+              style={{ background: 'none', border: 'none', color: forwardTarget(history) && !busy ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.2)', fontSize: 16, cursor: forwardTarget(history) && !busy ? 'pointer' : 'default', padding: '0 2px', lineHeight: 1 }}
+            >→</button>
+            <button
+              onClick={handleRefresh} disabled={!!busy || currentUrl === '—'}
+              title="Refresh" aria-label="Refresh"
+              style={{ background: 'none', border: 'none', color: busy ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.6)', fontSize: 17, cursor: busy ? 'default' : 'pointer', padding: '0 2px', lineHeight: 1, display: 'inline-block', animation: busy ? 'hollow-spin 0.9s linear infinite' : 'none' }}
             >↺</button>
 
-            {/* URL bar */}
-            <div style={{ flex: 1, height: 26, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, display: 'flex', alignItems: 'center', padding: '0 8px', gap: 5 }}>
+            {/* URL bar: type a URL, a bare domain, or a search query */}
+            <div style={{ flex: 1, height: 26, background: 'rgba(255,255,255,0.06)', border: `1px solid ${navError ? 'rgba(255,95,86,0.55)' : 'rgba(255,255,255,0.1)'}`, borderRadius: 6, display: 'flex', alignItems: 'center', padding: '0 4px 0 8px', gap: 5 }}>
               {confidence !== null && (
                 <span style={{ fontSize: 11, flexShrink: 0, lineHeight: 1 }}>
                   {confidence >= 0.8 ? '🔒' : '🔓'}
@@ -1266,13 +1489,18 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
                 type="text"
                 value={navInput}
                 onChange={e => setNavInput(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && handleNavigate()}
-                onFocus={e => { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.3)'; if (!navInput) setNavInput(displayPlaceholder); }}
-                onBlur={e => { e.currentTarget.style.borderColor = 'transparent'; }}
-                placeholder={displayPlaceholder}
-                disabled={navLoading}
-                style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', fontFamily: FONT, fontSize: 11, color: 'rgba(255,255,255,0.9)' }}
+                onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur(); handleNavigate(); } if (e.key === 'Escape') { setNavInput(currentUrl !== '—' ? currentUrl : ''); e.currentTarget.blur(); } }}
+                onFocus={e => { navFocusedRef.current = true; e.currentTarget.select(); }}
+                onBlur={() => { navFocusedRef.current = false; if (currentUrl !== '—') setNavInput(currentUrl); }}
+                placeholder="Search or enter address"
+                aria-label="Address or search"
+                style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', fontFamily: FONT, fontSize: 11, color: 'rgba(255,255,255,0.9)', minWidth: 0 }}
               />
+              <button
+                onClick={handleNavigate} disabled={!!busy || !navInput.trim()}
+                title="Go" aria-label="Go"
+                style={{ height: 20, padding: '0 10px', background: busy ? 'rgba(255,255,255,0.08)' : '#00d4a4', border: 'none', borderRadius: 4, fontFamily: FONT, fontSize: 10, fontWeight: 700, color: busy ? 'rgba(255,255,255,0.5)' : '#000', cursor: busy ? 'default' : 'pointer', flexShrink: 0 }}
+              >{busy ? '…' : 'GO'}</button>
             </div>
 
             {confidence !== null && (
@@ -1285,7 +1513,33 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
                 {tier === 'mobile-api' ? 'MOBILE' : tier}
               </span>
             )}
+
+            {/* Loading progress */}
+            {busy && (
+              <div style={{ position: 'absolute', left: 0, right: 0, bottom: -1, height: 2, overflow: 'hidden' }}>
+                <div style={{ height: '100%', width: '40%', background: '#00d4a4', animation: 'hollow-progress 1.1s ease-in-out infinite' }} />
+              </div>
+            )}
           </div>
+
+          {/* Busy / error surface: visible without opening the log */}
+          {(busy || navError) && (
+            <div style={{
+              flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8,
+              padding: '5px 12px', fontFamily: FONT, fontSize: 10,
+              background: navError ? 'rgba(255,95,86,0.12)' : 'rgba(0,212,164,0.08)',
+              color: navError ? '#ff8a80' : 'rgba(255,255,255,0.65)',
+              borderBottom: '1px solid rgba(255,255,255,0.06)',
+            }}>
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {navError ?? `${busy}…`}
+              </span>
+              {navError && (
+                <button onClick={() => setNavError(null)} aria-label="Dismiss error"
+                  style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: 12, padding: 0, lineHeight: 1 }}>×</button>
+              )}
+            </div>
+          )}
 
           {/* ── Content area ──────────────────────────────────────────── */}
           <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
