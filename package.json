@@ -24,7 +24,8 @@
     "test:uploads": "tsx scripts/test-uploads.ts",
     "test:chooser": "tsx scripts/test-chooser.ts",
     "test:prune": "tsx scripts/test-prune.ts",
-    "test:screenshot": "tsx scripts/test-screenshot.ts"
+    "test:screenshot": "tsx scripts/test-screenshot.ts",
+    "test:indexeddb": "tsx scripts/test-indexeddb.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

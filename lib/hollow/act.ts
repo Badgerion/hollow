@@ -74,6 +74,8 @@ export interface ActOutcome {
   /** Per-action metas for sequences. */
   metas?: ActMeta[];
   storageHarvests?: StorageHarvest[];
+  /** IndexedDB metadata counts from the last harvest. */
+  storageReport?: { indexedDB: import('./types').IndexedDBReport };
 }
 
 export interface VaultFile {
@@ -821,15 +823,19 @@ export async function performActSequence(
   const jsErrors = vitality.getErrors();
   const metas: ActMeta[] = [];
   const harvests: StorageHarvest[] = [];
-  const collectHarvest = () => {
+  const collectHarvest = async () => {
     if (!opts.storage) return;
-    const h = harvestStorage(window, session.url);
+    await dom.indexedDB.drain();
+    const h = harvestStorage(window, session.url, dom.indexedDB);
     if (h) harvests.push(h);
   };
   const finish = (outcome: ActOutcome): ActOutcome => ({
     ...outcome,
     metas,
     ...(opts.storage ? { storageHarvests: harvests } : {}),
+    ...(harvests[harvests.length - 1]?.indexedDBReport
+      ? { storageReport: { indexedDB: harvests[harvests.length - 1].indexedDBReport! } }
+      : {}),
   });
   const allPopups = () => metas.flatMap(m => m.popups ?? []);
   const allLive = () => {
@@ -939,13 +945,13 @@ export async function performActSequence(
   };
 
   const navigateTo = async (targetUrl: string): Promise<ActOutcome> => {
-    collectHarvest();
+    await collectHarvest();
     const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
     window.happyDOM.close();
     const targetStorage = opts.storage
       ? (opts.storageForUrl?.(targetUrl) ??
         (originOf(targetUrl) === originOf(session.url)
-          ? { local: harvests[harvests.length - 1]?.local ?? {}, session: harvests[harvests.length - 1]?.session ?? {} }
+          ? { local: harvests[harvests.length - 1]?.local ?? {}, session: harvests[harvests.length - 1]?.session ?? {}, indexedDB: harvests[harvests.length - 1]?.indexedDB }
           : { local: {}, session: {} }))
       : undefined;
     return perceiveResult({
@@ -965,16 +971,16 @@ export async function performActSequence(
     if (plan.validationErrors.length > 0) {
       actionMeta.validationErrors = plan.validationErrors;
       // Browser behavior: submission blocked, page stays, errors shown.
+      await collectHarvest();
       const mutatedHtml = serializeDocument(document, session.html);
       const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
-      collectHarvest();
       const lastHarvest = harvests[harvests.length - 1];
       window.happyDOM.close();
       return perceiveResult({
         html: mutatedHtml, url: session.url, sessionId, cookies: jar,
         expectedVersion, settings: opts.settings,
         storage: opts.storage
-          ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {} }
+          ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {}, indexedDB: lastHarvest?.indexedDB }
           : undefined,
       }, {
         validationErrors: plan.validationErrors,
@@ -988,16 +994,16 @@ export async function performActSequence(
       // Pop-up form: opener page stays. The pop-up tab perceives the
       // action URL; POST bodies do not transfer across tabs, stated
       // honestly in the payload.
+      await collectHarvest();
       const mutatedHtml = serializeDocument(document, session.html);
       const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
-      collectHarvest();
       const lastHarvest = harvests[harvests.length - 1];
       window.happyDOM.close();
       return perceiveResult({
         html: mutatedHtml, url: session.url, sessionId, cookies: jar,
         expectedVersion, settings: opts.settings,
         storage: opts.storage
-          ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {} }
+          ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {}, indexedDB: lastHarvest?.indexedDB }
           : undefined,
       }, {
         formSubmission: {
@@ -1010,7 +1016,7 @@ export async function performActSequence(
     }
 
     const encoded = encodeFormSubmission(plan);
-    collectHarvest();
+    await collectHarvest();
     const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
     window.happyDOM.close();
     let fetched;
@@ -1034,7 +1040,7 @@ export async function performActSequence(
     const targetStorage = opts.storage
       ? (opts.storageForUrl?.(fetched.finalUrl) ??
         (originOf(fetched.finalUrl) === originOf(session.url)
-          ? { local: harvests[harvests.length - 1]?.local ?? {}, session: harvests[harvests.length - 1]?.session ?? {} }
+          ? { local: harvests[harvests.length - 1]?.local ?? {}, session: harvests[harvests.length - 1]?.session ?? {}, indexedDB: harvests[harvests.length - 1]?.indexedDB }
           : { local: {}, session: {} }))
       : undefined;
     const outcome = await perceiveResult({
@@ -1128,9 +1134,9 @@ export async function performActSequence(
     if (actionMeta.downloadUrl) break;
   }
 
+  await collectHarvest();
   const mutatedHtml = serializeDocument(document, session.html);
   const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
-  collectHarvest();
   const lastHarvest = harvests[harvests.length - 1];
   const scrollState = (window.scrollX || window.scrollY)
     ? { x: window.scrollX || 0, y: window.scrollY || 0 } : undefined;
@@ -1144,7 +1150,7 @@ export async function performActSequence(
     expectedVersion,
     settings: opts.settings,
     storage: opts.storage
-      ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {} }
+      ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {}, indexedDB: lastHarvest?.indexedDB }
       : undefined,
   }, {
     intervention: intervention ?? null,

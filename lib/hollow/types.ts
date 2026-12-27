@@ -194,14 +194,77 @@ export interface ExecutionSettings {
   viewport?: { width: number; height: number };
 }
 
+/** IndexedDB key, structured-clone encoded. */
+export type EncodedIDBKey =
+  | { t: 's'; v: string }
+  | { t: 'n'; v: number }
+  | { t: 'd'; v: number }
+  | { t: 'a'; v: EncodedIDBKey[] };
+
+/** IndexedDB value, structured-clone encoded as JSON-safe data. */
+export type EncodedIDBValue =
+  | null | boolean | number | string
+  | { t: 'undef' | 'nan' | 'inf' | '-inf' }
+  | { t: 'bigint'; v: string }
+  | { t: 'date'; v: number }
+  | { t: 'regexp'; source: string; flags: string }
+  | { t: 'error'; name: string; message: string }
+  | { t: 'bytes'; kind: string; v: string }
+  | { t: 'array'; v: EncodedIDBValue[] }
+  | { t: 'map'; v: [EncodedIDBValue, EncodedIDBValue][] }
+  | { t: 'set'; v: EncodedIDBValue[] }
+  | { t: 'object'; v: Record<string, EncodedIDBValue> };
+
+export interface IndexedDBIndexSnapshot {
+  name: string;
+  keyPath: string | string[];
+  unique: boolean;
+  multiEntry: boolean;
+}
+
+export interface IndexedDBStoreSnapshot {
+  name: string;
+  keyPath: string | string[] | null;
+  autoIncrement: boolean;
+  indexes: IndexedDBIndexSnapshot[];
+  records: { key: EncodedIDBKey; value: EncodedIDBValue }[];
+  /** Next auto-increment key to generate. */
+  nextKey?: number;
+}
+
+export interface IndexedDBDatabaseSnapshot {
+  name: string;
+  version: number;
+  stores: IndexedDBStoreSnapshot[];
+}
+
+/** Origin-partitioned IndexedDB snapshot (profile storage continuity). */
+export interface IndexedDBSnapshot {
+  databases: IndexedDBDatabaseSnapshot[];
+}
+
+/** Metadata-only harvest report. Values never appear here. */
+export interface IndexedDBReport {
+  databases: number;
+  stores: number;
+  records: number;
+  bytes: number;
+  skipped: { total: number; reasons: Record<string, number> };
+  capped: boolean;
+}
+
 /** localStorage/sessionStorage snapshot for one origin (level C). */
 export interface StorageSnapshot {
   local: Record<string, string>;
   session: Record<string, string>;
+  /** IndexedDB databases for the same origin partition. */
+  indexedDB?: IndexedDBSnapshot;
 }
 
 export interface StorageHarvest extends StorageSnapshot {
   origin: string;
+  /** Counts and skip reasons from the IndexedDB harvest. */
+  indexedDBReport?: IndexedDBReport;
 }
 
 // ─── Session ─────────────────────────────────────────────────────────────────
@@ -283,6 +346,9 @@ export interface HollowPerceiveResult {
    * the profile partition and strips it from API responses.
    */
   storage?: StorageHarvest;
+  /** IndexedDB metadata counts for the harvested partition (v2 tab
+   * path). Safe to return: counts and skip reasons, never values. */
+  storageReport?: { indexedDB: IndexedDBReport };
   /** Pop-ups the page opened during execution (phase 3). V2 spawns tabs. */
   popups?: PopupRecord[];
   /** Live connections the page attempted (phase 3 registry input). */

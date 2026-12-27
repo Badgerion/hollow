@@ -23,7 +23,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import type { StoredCookie, StorageHarvest, LiveConnectionRecord } from './types';
+import type { StoredCookie, StorageHarvest, LiveConnectionRecord, IndexedDBSnapshot } from './types';
 import { sanitizeStorageSnapshot } from './storage';
 import { sanitizeJar, mergeCookies } from './cookies';
 import { getRedis, redisUsable } from './redis';
@@ -55,6 +55,8 @@ export interface HistoryEntry {
 export interface StoragePartition {
   local: Record<string, string>;
   session: Record<string, string>;
+  /** IndexedDB databases for this origin. Values never leave. */
+  indexedDB?: IndexedDBSnapshot;
   updatedAt: number;
 }
 
@@ -354,6 +356,14 @@ export function publicProfile(p: Profile) {
     cookieCount: p.cookies.length,
     cookieDomains: [...new Set(p.cookies.map(c => c.domain))].sort(),
     storageOrigins: Object.keys(p.storage).sort(),
+    indexedDB: {
+      origins: Object.values(p.storage).filter(part => part.indexedDB?.databases.length).length,
+      databases: Object.values(p.storage)
+        .reduce((n, part) => n + (part.indexedDB?.databases.length ?? 0), 0),
+      records: Object.values(p.storage).reduce((n, part) => n +
+        (part.indexedDB?.databases.reduce((m, db) => m +
+          db.stores.reduce((k, store) => k + store.records.length, 0), 0) ?? 0), 0),
+    },
     historyCount: p.history.length,
     downloadCount: p.downloads.length,
     fileCount: p.files.length,
@@ -404,7 +414,12 @@ export async function setStoragePartition(
   const localRec = sanitizeStorageRecord(local ?? {});
   const sessionRec = sanitizeStorageRecord(session ?? {});
   if (!localRec || !sessionRec) return null;
-  const partition: StoragePartition = { local: localRec, session: sessionRec, updatedAt: Date.now() };
+  const partition: StoragePartition = {
+    local: localRec, session: sessionRec,
+    // Setting web storage must not wipe the origin's databases.
+    indexedDB: profile.storage[origin]?.indexedDB,
+    updatedAt: Date.now(),
+  };
   profile.storage[origin] = partition;
   await saveProfile(profile);
   return partition;
@@ -421,7 +436,10 @@ export function applyStorageHarvest(profile: Profile, harvest: StorageHarvest): 
   const origin = normalizeOrigin(harvest.origin);
   if (!origin) return;
   const snap = sanitizeStorageSnapshot(harvest);
-  profile.storage[origin] = { local: snap.local, session: snap.session, updatedAt: Date.now() };
+  profile.storage[origin] = {
+    local: snap.local, session: snap.session, indexedDB: snap.indexedDB,
+    updatedAt: Date.now(),
+  };
 }
 
 // ─── Downloads shelf ─────────────────────────────────────────────────────────

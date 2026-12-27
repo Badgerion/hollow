@@ -18,6 +18,7 @@ installSubresourceGuard();
 import type { StoredCookie, ExecutionSettings, StorageSnapshot, PopupRecord, LiveConnectionRecord, NetworkRequestRecord } from './types';
 import { randomUUID } from 'crypto';
 import { injectStorage } from './storage';
+import { installIndexedDB, type IndexedDBController } from './indexeddb';
 import { serializeDocument, restoreSerializedState } from './serialize';
 
 export interface DOMResult {
@@ -38,6 +39,8 @@ export interface DOMResult {
   networkRequests: NetworkRequestRecord[];
   /** File inputs whose chooser was triggered (dynamic uploaders). */
   fileChoosers: FileChooserRecord[];
+  /** IndexedDB shim controller: drain before harvest. */
+  indexedDB: IndexedDBController;
   externalResourcesLoaded: boolean;
   /** True when the page had external stylesheet links that were not loaded. */
   skippedExternalCss: boolean;
@@ -608,6 +611,10 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   if (options.storage) {
     injectStorage(window, options.storage);
   }
+  // IndexedDB: Happy DOM has none, so the shim always installs.
+  // With a storage snapshot it restores the origin partition;
+  // without one (v1) it is ephemeral for this execution only.
+  const indexedDB = installIndexedDB(window, options.storage?.indexedDB);
 
   // Write the HTML into the document
   const parseStart = Date.now();
@@ -686,6 +693,10 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   } finally {
     if (pollTimer !== undefined) clearTimeout(pollTimer);
   }
+  // IndexedDB callbacks run on host timers Happy DOM cannot see;
+  // drain them (bounded, no-op when unused) so DOM updates driven
+  // by database reads land before serialization.
+  await indexedDB.drain(1500);
   const jsWaitMs = Date.now() - waitStart;
 
   const finalHtml = serializeDocument(window.document, html);
@@ -706,6 +717,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     liveConnections,
     networkRequests,
     fileChoosers,
+    indexedDB,
     externalResourcesLoaded: loadExternal,
     skippedExternalCss,
     timings: { parseMs, jsWaitMs },

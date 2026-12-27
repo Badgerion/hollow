@@ -39,8 +39,13 @@ function titleFromHtml(html: string | undefined): string | undefined {
 function partitionFor(profile: Profile, url: string): StorageSnapshot {
   const part = getStoragePartition(profile, url);
   return part
-    ? { local: { ...part.local }, session: { ...part.session } }
-    : { local: {}, session: {} };
+    ? {
+        local: { ...part.local }, session: { ...part.session },
+        indexedDB: part.indexedDB
+          ? JSON.parse(JSON.stringify(part.indexedDB)) as StorageSnapshot['indexedDB']
+          : { databases: [] },
+      }
+    : { local: {}, session: {}, indexedDB: { databases: [] } };
 }
 
 async function afterAction(
@@ -546,6 +551,7 @@ export async function tabAct(
   );
 
   const payload = { ...outcome.payload };
+  if (outcome.storageReport) payload.storageReport = outcome.storageReport;
   if (tab.pendingChooser && outcome.meta.fileChooser) {
     payload.fileChooser = { ...outcome.meta.fileChooser, chooserId: tab.pendingChooser.chooserId };
   }
@@ -668,6 +674,7 @@ export async function tabActSequence(
   );
 
   const payload = { ...outcome.payload };
+  if (outcome.storageReport) payload.storageReport = outcome.storageReport;
   checkpointUploadSessions(tab, payload);
   const openedTabs = await spawnPopupTabs(profile, tab, outcome.meta.popups);
   if (openedTabs.length) payload.openedTabs = openedTabs;

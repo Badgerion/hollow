@@ -321,6 +321,15 @@ Chrome share one cookie jar.
   perceive/act injects the target origin partition before page scripts
   run and harvests it back after, capped at 200 keys and 8KB per value.
   One origin's storage never seeds another, including across redirects.
+  The same partition carries IndexedDB: a shim over the snapshot store
+  (Happy DOM ships none) restores databases before page scripts and
+  harvests them after, so open/upgrade, transactions, indexes, key
+  ranges, and cursors persist across acts. Caps: 8 databases, 20
+  stores each, 2,000 records, 64KB per record, 1MB per origin. Values
+  that cannot ride a snapshot (Blob, File, CryptoKey) stay live for the
+  current execution and are skipped at harvest; perceive/act responses
+  carry `storageReport.indexedDB` with counts and skip reasons, never
+  values.
 - **GET /api/v2/profiles/:profileId/downloads** downloads shelf. A tab
   act `{ type: "download", url | elementId }` with the download
   capability granted, or clicking an anchor with a `download`
@@ -516,6 +525,8 @@ Found a hole? Open an issue. Challenge markers and SSRF bypasses are both welcom
 ## Known issues
 
 - Heavy pages (over 400 elements) use pruned layout: actionable elements, headings, leaf text, and structural ancestors are laid out with wrapper chains collapsed, coordinates approximate and labeled as such in the map. Element IDs stay complete. Pages with more than 850 actionable elements still fall back to a structure-only map with IDs and text but no coordinates.
+
+- IndexedDB is a snapshot shim, not a storage engine: no blocked or versionchange coordination between connections, deleteDatabase does not wait for open connections, and durability is checkpoint durability (writes since the last harvest are lost if an execution dies mid-flight, same as web storage). Blob, File, and CryptoKey values work during an execution but do not persist; the harvest report counts them as skipped.
 
 - Resolved: Happy DOM 14.12.3 retained owner documents for some node classes, keeping closed pages reachable in long-lived processes (one native context and roughly 240 KB per closed page). Upgraded to Happy DOM 21.0.4; `npm run test:reclaim` now passes 1,000 open-close cycles with flat heap and context counts.
 

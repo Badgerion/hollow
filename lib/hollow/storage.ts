@@ -7,6 +7,9 @@
  */
 
 import type { StorageSnapshot, StorageHarvest } from './types';
+import {
+  sanitizeIndexedDBSnapshot, type IndexedDBController,
+} from './indexeddb';
 
 export const MAX_STORAGE_KEYS = 200;
 export const MAX_STORAGE_VALUE_BYTES = 8192;
@@ -29,10 +32,11 @@ export function sanitizeStorageRecord(input: unknown): Record<string, string> {
 }
 
 export function sanitizeStorageSnapshot(input: unknown): StorageSnapshot {
-  const s = (input ?? {}) as { local?: unknown; session?: unknown };
+  const s = (input ?? {}) as { local?: unknown; session?: unknown; indexedDB?: unknown };
   return {
     local: sanitizeStorageRecord(s.local),
     session: sanitizeStorageRecord(s.session),
+    indexedDB: sanitizeIndexedDBSnapshot(s.indexedDB),
   };
 }
 
@@ -84,7 +88,11 @@ function readStore(store: StorageLike | undefined): Record<string, string> {
 }
 
 /** Read both stores back out, capped. Origin is the page origin. */
-export function harvestStorage(window: unknown, url: string): StorageHarvest | null {
+export function harvestStorage(
+  window: unknown,
+  url: string,
+  indexedDB?: IndexedDBController,
+): StorageHarvest | null {
   let origin: string;
   try {
     const u = new URL(url);
@@ -94,9 +102,17 @@ export function harvestStorage(window: unknown, url: string): StorageHarvest | n
     return null;
   }
   const win = window as WindowLike;
-  return {
+  const harvest: StorageHarvest = {
     origin,
     local: readStore(win.localStorage),
     session: readStore(win.sessionStorage),
   };
+  if (indexedDB) {
+    try {
+      const { snapshot, report } = indexedDB.harvest();
+      harvest.indexedDB = snapshot;
+      harvest.indexedDBReport = report;
+    } catch { /* harvesting must never break perception */ }
+  }
+  return harvest;
 }
