@@ -352,6 +352,23 @@ Chrome share one cookie jar.
   so a retry after a disconnect never double-submits.
 - **GET /api/v2/tabs/:tabId/history** and **/events**: per-tab history
   and event log.
+- **GET /api/v2/tabs/:tabId/screenshot** `?fullPage=&width=&labels=&expectedVersion=`
+  returns a PNG representation render of the tab checkpoint for vision
+  agents: layout boxes, page colors, text, and element ID badges
+  matching the GDG map IDs (blue click, amber fill, purple select).
+  It is not a browser screenshot and says so in the image header, PNG
+  metadata, and `X-Hollow-Render` response header: hollow has no
+  pixels, so images are labeled placeholders, canvas/video/iframe
+  regions are hatched opaque, fonts are a bitmap approximation, and
+  collapsed text height is estimated (counted in
+  `X-Hollow-Estimated-Boxes`). Read-only: no page fetch, no page JS
+  re-run, no `stateVersion` bump; cached by `stateVersion`, viewport
+  crop at the tab scroll position by default, full page capped at
+  4000px. Heavy pages render the pruned layout; structure-only pages
+  render an ID-ordered list with no fake geometry. The map stays
+  primary; the render is the optional visual check when layout is
+  ambiguous from text alone. MCP exposes it as
+  `hollow_tab_screenshot` returning image content.
 
 Phase 3 adds the rest of the browser surface:
 

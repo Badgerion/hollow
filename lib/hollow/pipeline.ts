@@ -22,9 +22,7 @@ import { tryMobileAPIBypass, tryCacheBypass, isReadOnlyUrl, shouldTryCacheFirst,
 import type { FastRouteRaw } from './router';
 import { buildDOM } from './dom';
 import { serializeDocument } from './serialize';
-import { resolveStyles } from './css-resolver';
-import { calculateLayout, calculateSubtreeLayout } from './yoga-layout';
-import { resolveGridLayout } from './grid-resolver';
+import { calculateLayout, applyGridLayout } from './yoga-layout';
 import { generateGDGSpatial } from './gdg-spatial';
 import { findFiberRoots, traverseFiber, generateVDOMMap } from './vdom';
 import { scoreConfidence } from './confidence';
@@ -860,53 +858,23 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   }
 
   // ── Step 5: CSS Grid resolver ─────────────────────────────────────────────────
-  const gridLayouts = new Map<Element, LayoutBox>();
-  const gridMeta = new Map<Element, { col: number; row: number }>();
-  const gridColCounts = new Map<Element, number>();
-
   // Grid resolution needs Yoga boxes for containers; when layout was
   // skipped for a large page there are none, and walking every element
   // resolving styles is the single most expensive step on big pages.
   // Pruned layout skips it for the same reason: grid containers stack
   // as blocks in the pruned tree and the deduction says approximate.
-  if (layoutMap.size > 0 && !prunedInfo) await step('5-grid-resolver', async () => {
-    function resolveGridContainers(el: Element): void {
-      const styles = resolveStyles(el, window);
-      const isGrid = styles.display === 'grid' || styles.display === 'inline-grid';
-
-      if (isGrid) {
-        const containerBox = layoutMap.get(el);
-        if (containerBox) {
-          const childStyles = new Map<Element, ReturnType<typeof resolveStyles>>();
-          for (const child of Array.from(el.children)) {
-            childStyles.set(child, resolveStyles(child, window));
-          }
-          const { childLayouts, resolvedPlacements, colCount } = resolveGridLayout(
-            el, containerBox, styles, childStyles
-          );
-          gridColCounts.set(el, colCount);
-          for (const [child, box] of childLayouts) {
-            gridLayouts.set(child, box);
-            const placement = resolvedPlacements.get(child);
-            if (placement) {
-              gridMeta.set(child, { col: placement.colStart, row: placement.rowStart });
-            }
-          }
-        }
-      }
-
-      for (const child of Array.from(el.children)) {
-        resolveGridContainers(child);
-      }
-    }
-
-    resolveGridContainers(body as unknown as Element);
+  let gridLayouts = new Map<Element, LayoutBox>();
+  let gridMeta = new Map<Element, { col: number; row: number }>();
+  let gridColCounts = new Map<Element, number>();
+  if (layoutMap.size > 0 && !prunedInfo) {
+    const grid = await step('5-grid-resolver', () =>
+      applyGridLayout(body as unknown as Element, window, layoutMap, layoutDeductions)
+    );
+    gridLayouts = grid.gridLayouts;
+    gridMeta = grid.gridMeta;
+    gridColCounts = grid.gridColCounts;
     console.log(`[hollow/pipeline] 5-grid-resolver: grid cells=${gridLayouts.size}`);
-
-    for (const [el, box] of gridLayouts) {
-      await calculateSubtreeLayout(el, box, window, layoutMap, layoutDeductions);
-    }
-  });
+  }
   timings.yoga = Date.now() - yogaStart;
 
   // ── Step 6: GDG Spatial ──────────────────────────────────────────────────────

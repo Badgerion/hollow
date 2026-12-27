@@ -74,6 +74,13 @@ export interface BuildDOMOptions {
   storage?: StorageSnapshot;
   /** Profile settings (v2 tab path): viewport, UA, locale, timezone. */
   settings?: ExecutionSettings;
+  /**
+   * Do not evaluate page JavaScript. For re-reading a checkpoint:
+   * the stored HTML is already the post-JS serialized DOM, so
+   * re-running scripts adds side effects and nondeterminism without
+   * adding content. Stylesheets still load per externalResources.
+   */
+  disableJavaScriptEvaluation?: boolean;
 }
 
 /** Count actionable elements in raw HTML without parsing it. */
@@ -139,7 +146,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       disableJavaScriptFileLoading: !loadExternal,
       // Happy DOM 21 disables JS evaluation and CSS file loading by
       // default; the old disable* flags are deprecated and ignored.
-      enableJavaScriptEvaluation: true,
+      enableJavaScriptEvaluation: !options.disableJavaScriptEvaluation,
       enableCSSFileLoading: loadExternal,
       handleDisabledFileLoadingAsSuccess: true,
       enableFileSystemHttpRequests: false,

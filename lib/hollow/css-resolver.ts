@@ -209,6 +209,12 @@ function stylesFromGetter(el: Element, get: (prop: string) => string): ComputedS
     gap: get('gap') || DEFAULTS.gap,
     columnGap: get('column-gap') || DEFAULTS.columnGap,
     rowGap: get('row-gap') || DEFAULTS.rowGap,
+
+    color: get('color') || undefined,
+    backgroundColor: get('background-color') || undefined,
+    fontSize: get('font-size') || undefined,
+    fontWeight: get('font-weight') || undefined,
+    borderColor: get('border-top-color') || get('border-color') || undefined,
   };
 }
 

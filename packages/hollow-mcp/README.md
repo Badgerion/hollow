@@ -42,6 +42,7 @@ claude mcp add hollow -- npx -y hollow-mcp
 | `hollow_tab_act_sequence` | Atomic multi-action sequence with idempotency key, reselect-and-submit |
 | `hollow_vault_file_create` | Store a file in the profile upload vault (base64), returns a fileId reference |
 | `hollow_tab_upload` | Attach vault files via native input, dynamic chooser, drag-drop, or pending chooser resolve/cancel; needs the tab upload capability |
+| `hollow_tab_screenshot` | Optional PNG representation render of a tab for vision agents: layout boxes, colors, text, ID badges matching the map. Not browser pixels; the map remains primary |
 
 Bot-challenge pages come back with a named `challenge` flag and capped confidence, so the agent knows it is looking at a captcha, not content.
 

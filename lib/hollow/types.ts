@@ -58,6 +58,13 @@ export interface ElementLayout {
   ownFlexDirection?: string; // e.g. 'row' | 'column' (if element is flex container)
   ownGridCols?: number;      // column count (if element is grid container)
 
+  /**
+   * Internal only: the DOM element this layout node came from, for
+   * the representation render (screenshot). Never serialized into an
+   * API response; the map string is the public form.
+   */
+  element?: object;
+
   children: ElementLayout[];
 }
 
@@ -119,6 +126,14 @@ export interface ComputedStyles {
   gap: string;
   columnGap: string;
   rowGap: string;
+
+  // Paint (representation render). Optional so layout-only callers
+  // and hand-built style objects stay valid.
+  color?: string;
+  backgroundColor?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  borderColor?: string;
 }
 
 // ─── Pipeline Timings ─────────────────────────────────────────────────────────

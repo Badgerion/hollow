@@ -23,7 +23,8 @@
     "test:phase3": "tsx scripts/test-phase3.ts",
     "test:uploads": "tsx scripts/test-uploads.ts",
     "test:chooser": "tsx scripts/test-chooser.ts",
-    "test:prune": "tsx scripts/test-prune.ts"
+    "test:prune": "tsx scripts/test-prune.ts",
+    "test:screenshot": "tsx scripts/test-screenshot.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

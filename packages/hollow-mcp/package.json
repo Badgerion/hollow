@@ -1,1 +1,50 @@
-{"bin": {"hollow-mcp": "dist/index.js"}, "dependencies": {"@modelcontextprotocol/sdk": "^1.10.2", "zod": "^3.23.8"}, "description": "MCP server for Hollow, serverless web perception for AI agents", "devDependencies": {"@types/node": "^22.10.0", "tsx": "^4.19.2", "typescript": "^5.7.2"}, "engines": {"node": ">=18"}, "files": ["dist", "README.md"], "homepage": "https://github.com/Badgerion/hollow", "keywords": ["mcp", "hollow", "browser", "serverless", "ai-agent", "web-perception"], "license": "Apache-2.0", "main": "dist/index.js", "name": "hollow-mcp", "repository": {"directory": "packages/hollow-mcp", "type": "git", "url": "git+https://github.com/Badgerion/hollow.git"}, "scripts": {"build": "tsc", "clean": "rm -rf dist", "dev": "tsx watch src/index.ts", "inspector": "npx @modelcontextprotocol/inspector", "prepublishOnly": "npm run build", "start": "node dist/index.js"}, "type": "module", "types": "./dist/index.d.ts", "version": "0.4.0"}
+{
+  "bin": {
+    "hollow-mcp": "dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.10.2",
+    "zod": "^3.23.8"
+  },
+  "description": "MCP server for Hollow, serverless web perception for AI agents",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "homepage": "https://github.com/Badgerion/hollow",
+  "keywords": [
+    "mcp",
+    "hollow",
+    "browser",
+    "serverless",
+    "ai-agent",
+    "web-perception"
+  ],
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "name": "hollow-mcp",
+  "repository": {
+    "directory": "packages/hollow-mcp",
+    "type": "git",
+    "url": "git+https://github.com/Badgerion/hollow.git"
+  },
+  "scripts": {
+    "build": "tsc",
+    "clean": "rm -rf dist",
+    "dev": "tsx watch src/index.ts",
+    "inspector": "npx @modelcontextprotocol/inspector",
+    "prepublishOnly": "npm run build",
+    "start": "node dist/index.js"
+  },
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "version": "0.5.0"
+}

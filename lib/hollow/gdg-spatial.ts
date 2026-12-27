@@ -119,6 +119,7 @@ export function buildElementTree(
     // This element's own layout mode (for container header rendering)
     ownFlexDirection: myContext === 'flex' ? styles.flexDirection : undefined,
     ownGridCols: myContext === 'grid' ? (gridColCounts.get(el) ?? undefined) : undefined,
+    element: el,
     children: [],
   };
 

@@ -27,6 +27,7 @@ import type { Window } from 'happy-dom';
 import { isLayoutElement, isActionable } from './dom';
 import { resolveStyles, resolveStylesCheap, parsePx, hasCSSVariable } from './css-resolver';
 import { planPruning, FULL_LAYOUT_MAX_ELEMENTS, type PrunePlan } from './prune';
+import { resolveGridLayout } from './grid-resolver';
 import type { ComputedStyles, ConfidenceDeduction } from './types';
 
 export interface LayoutBox {
@@ -666,4 +667,64 @@ export async function calculateLayout(body: Element, win: Window): Promise<YogaR
   root.free();
 
   return { layoutMap, deductions };
+}
+
+export interface GridLayoutResult {
+  gridLayouts: Map<Element, LayoutBox>;
+  gridMeta: Map<Element, { col: number; row: number }>;
+  gridColCounts: Map<Element, number>;
+}
+
+/**
+ * CSS Grid pass over a Yoga layout: grid containers' children get
+ * boxes from the grid resolver, then their subtrees lay out inside
+ * those boxes. Shared by the perceive pipeline and the
+ * representation render so both see identical coordinates. Pruned
+ * layout skips this (grid containers stack as blocks there, and the
+ * pruned deduction already says coordinates are approximate).
+ */
+export async function applyGridLayout(
+  body: Element,
+  win: Window,
+  layoutMap: Map<Element, LayoutBox>,
+  deductions: ConfidenceDeduction[]
+): Promise<GridLayoutResult> {
+  const gridLayouts = new Map<Element, LayoutBox>();
+  const gridMeta = new Map<Element, { col: number; row: number }>();
+  const gridColCounts = new Map<Element, number>();
+  if (layoutMap.size === 0) return { gridLayouts, gridMeta, gridColCounts };
+
+  function resolveGridContainers(el: Element): void {
+    const styles = resolveStyles(el, win);
+    const isGrid = styles.display === 'grid' || styles.display === 'inline-grid';
+    if (isGrid) {
+      const containerBox = layoutMap.get(el);
+      if (containerBox) {
+        const childStyles = new Map<Element, ComputedStyles>();
+        for (const child of Array.from(el.children)) {
+          childStyles.set(child, resolveStyles(child, win));
+        }
+        const { childLayouts, resolvedPlacements, colCount } = resolveGridLayout(
+          el, containerBox, styles, childStyles
+        );
+        gridColCounts.set(el, colCount);
+        for (const [child, box] of childLayouts) {
+          gridLayouts.set(child, box);
+          const placement = resolvedPlacements.get(child);
+          if (placement) {
+            gridMeta.set(child, { col: placement.colStart, row: placement.rowStart });
+          }
+        }
+      }
+    }
+    for (const child of Array.from(el.children)) {
+      resolveGridContainers(child);
+    }
+  }
+
+  resolveGridContainers(body);
+  for (const [el, box] of gridLayouts) {
+    await calculateSubtreeLayout(el, box, win, layoutMap, deductions);
+  }
+  return { gridLayouts, gridMeta, gridColCounts };
 }
