@@ -66,7 +66,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
       window.happyDOM.close();
       return NextResponse.json(
-        await perceive({ url: action.url, sessionId: body.sessionId, cookies: jar }),
+        { ...(await perceive({ url: action.url, sessionId: body.sessionId, cookies: jar })), contentTrust: 'untrusted-page-content' },
         { status: 200, headers: verdict.headers }
       );
     }
@@ -140,7 +140,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
           window.happyDOM.close();
           return NextResponse.json(
-            await perceive({ url: targetUrl, sessionId, cookies: jar }),
+            { ...(await perceive({ url: targetUrl, sessionId, cookies: jar })), contentTrust: 'untrusted-page-content' },
             { status: 200, headers: verdict.headers }
           );
         }
@@ -151,7 +151,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (action.elementId !== undefined) {
       getEmitter().emit(sessionId, 'log_entry', {
         tag: 'ACT',
-        message: `${action.type} element #${action.elementId}${action.value !== undefined ? ` → "${action.value}"` : ''}`,
+        message: `${action.type} element #${action.elementId}`,
         timestamp: new Date().toISOString(),
         elementId: action.elementId,
       });
@@ -173,12 +173,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     // Surface any intervention in the response for Matrix Mirror
     return NextResponse.json(
-      { ...result, intervention: intervention ?? null, jsErrors },
+      { ...result, contentTrust: 'untrusted-page-content', intervention: intervention ?? null, jsErrors },
       { status: 200, headers: verdict.headers }
     );
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Action failed';
     console.error('[hollow/act]', err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Generic message: internal error detail stays in server logs.
+    return NextResponse.json({ error: 'Action failed' }, { status: 500 });
   }
 }

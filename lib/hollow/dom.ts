@@ -9,6 +9,11 @@ import { Window } from 'happy-dom';
 import { createVitalityMonitor, type VitalityMonitor } from './vitality';
 import { applyGPUPresenceLayer } from './gpu-presence';
 import { documentCookieStrings } from './cookies';
+import { installSubresourceGuard } from './ssrf';
+
+// Page scripts fetch subresources through raw http/https; guard that
+// path against private targets before any window exists.
+installSubresourceGuard();
 import type { StoredCookie } from './types';
 
 export interface DOMResult {

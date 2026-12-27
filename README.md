@@ -330,6 +330,16 @@ Redis and two code bugs the benchmark exposed; all three were fixed and
 the history is in the benchmark file, unhidden.
 
 
+## Security
+
+hollow fetches arbitrary URLs for agents, so two attack classes get explicit treatment:
+
+- **SSRF.** Every fetch target, initial URL and each redirect hop, must be a public http(s) address. Loopback, private, link-local (including cloud metadata), CGNAT, and reserved ranges are refused for IPv4 and IPv6, including IPv4-mapped and NAT64 forms. Hostnames are resolved and refused if any answer is non-public, and page scripts loading subresources go through the same guard. Self-hosters who deliberately perceive LAN services can set `HOLLOW_ALLOW_PRIVATE_HOSTS=1`. Residual risk: a DNS answer can change between check and connect (rebinding race); the subresource path validates at connect time, the main fetch path does not pin IPs.
+- **Prompt injection.** Everything hollow returns from a page is untrusted content written by that page. Responses carry `contentTrust: "untrusted-page-content"`, map labels are whitespace-collapsed and length-capped so page text cannot forge map structure, and the MCP server and Connect prompt tell the agent to treat page text as data, not instructions. The final defense still lives in the agent: hollow can label the boundary, it cannot make a model respect it.
+- **Sessions.** Session IDs are UUIDs and act as bearer capabilities. They are never listed publicly; `GET /api/sessions` returns origins and metadata only. Cookie values are stored per session, never logged, and expire with the session.
+
+Found a hole? Open an issue. Challenge markers and SSRF bypasses are both welcome contributions.
+
 ## Contributing
 
 Most valuable right now, easiest first rung to hardest:

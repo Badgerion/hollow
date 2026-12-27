@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { perceive } from '@/lib/hollow/pipeline';
 import type { PerceiveRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
+import { urlLiteralBlockReason } from '@/lib/hollow/ssrf';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   // Rate limiting: per-IP burst + sustained refill, per-IP hourly cap,
@@ -33,24 +34,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: '`url` or `html` is required' }, { status: 400 });
   }
 
-  // Validate URL format only when a URL was supplied
+  // Validate URL format only when a URL was supplied. Literal SSRF
+  // check here for a fast 400; the network layer re-checks every hop
+  // including DNS resolution (lib/hollow/ssrf.ts).
   if (body.url) {
-    let parsed: URL;
-    try {
-      parsed = new URL(body.url);
-    } catch {
-      return NextResponse.json({ error: 'Invalid URL' }, { status: 400 });
-    }
-    // SSRF guard: only http(s), and never loopback / private / link-local
-    // literal hosts. (DNS rebinding is out of scope for this check.)
-    const host = parsed.hostname.toLowerCase();
-    const privateHost =
-      host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') ||
-      /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
-      host === '::1' || host === '0.0.0.0';
-    if (!['http:', 'https:'].includes(parsed.protocol) || privateHost) {
-      return NextResponse.json({ error: 'URL not allowed' }, { status: 400 });
+    const block = urlLiteralBlockReason(body.url);
+    if (block) {
+      return NextResponse.json({ error: block }, { status: 400 });
     }
   }
 
@@ -66,7 +56,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Hydra dehydrate happens inside the pipeline, which hands the
     // updated cookie jar back to the state provider on every exit path.
 
-    return NextResponse.json(result, {
+    return NextResponse.json({ ...result, contentTrust: 'untrusted-page-content' }, {
       status: 200,
       headers: {
         'Timing-Allow-Origin': '*',
@@ -79,8 +69,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (networkPayload) {
       return NextResponse.json(networkPayload, { status: 200 });
     }
-    const message = err instanceof Error ? err.message : 'Internal pipeline error';
     console.error('[hollow/perceive]', err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Generic message: internal error detail stays in server logs.
+    return NextResponse.json({ error: 'Perceive failed' }, { status: 500 });
   }
 }

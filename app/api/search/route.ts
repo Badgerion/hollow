@@ -178,6 +178,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         confidence: result.confidence,
         tier: result.tier,
         challenge: result.challenge,
+        contentTrust: 'untrusted-page-content',
         results,
         resultCount: results.length,
         hint: 'Click a result with POST /api/act { sessionId, action: { type: "click", elementId } }, or perceive the result url directly.',
@@ -188,8 +189,8 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   } catch (err) {
     const networkPayload = (err as { hollowNetworkPayload?: unknown }).hollowNetworkPayload;
     if (networkPayload) return NextResponse.json(networkPayload, { status: 200 });
-    const message = err instanceof Error ? err.message : 'Search failed';
     console.error('[hollow/search]', err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Generic message: internal error detail stays in server logs.
+    return NextResponse.json({ error: 'Search failed' }, { status: 500 });
   }
 }

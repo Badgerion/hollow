@@ -128,7 +128,15 @@ export interface RateLimitVerdict {
 }
 
 function clientIp(req: NextRequest): string {
-  return req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? '127.0.0.1';
+  // x-real-ip is set by the platform (Vercel) and cannot be spoofed by the
+  // client. x-forwarded-for can carry client-supplied entries at the front
+  // of the chain, so taking the first entry would let a caller rotate
+  // fake IPs and bypass per-IP limits; the last entry is the one the
+  // platform appended.
+  const realIp = req.headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp;
+  const forwarded = req.headers.get('x-forwarded-for')?.split(',').map((v) => v.trim()).filter(Boolean);
+  return forwarded?.[forwarded.length - 1] ?? '127.0.0.1';
 }
 
 /**

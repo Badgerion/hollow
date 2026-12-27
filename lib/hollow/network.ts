@@ -16,7 +16,10 @@
  */
 
 import { captureSetCookies, cookieHeaderForUrl, sanitizeJar } from './cookies';
+import { installSubresourceGuard, urlBlockReason, urlLiteralBlockReason } from './ssrf';
 import type { StoredCookie } from './types';
+
+installSubresourceGuard();
 
 const CHROME_HEADERS = {
   'User-Agent':
@@ -57,27 +60,15 @@ const FETCH_DEADLINE_MS = 15_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
- * SSRF guard for every hop, initial URL and redirect targets alike: only
- * http(s), and never loopback / private / link-local literal hosts. The
- * perceive route applies the same check to the entry URL; enforcing it
- * here too covers act navigation and redirect chains. (DNS rebinding is
- * out of scope for this check, as before.)
+ * SSRF guard for every hop, initial URL and redirect targets alike.
+ * Full rules (protocol allowlist, literal ranges, DNS resolution check)
+ * live in lib/hollow/ssrf.ts. Enforcing here covers act navigation and
+ * redirect chains, not just the perceive entry URL.
  */
-function assertFetchableUrl(url: string): void {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new NetworkFetchError('fetch_failed', undefined, 'Invalid URL');
-  }
-  const host = parsed.hostname.toLowerCase();
-  const privateHost =
-    host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal') ||
-    /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
-    host === '::1' || host === '0.0.0.0';
-  if (!['http:', 'https:'].includes(parsed.protocol) || privateHost) {
-    throw new NetworkFetchError('fetch_failed', undefined, 'URL not allowed');
+async function assertFetchableUrl(url: string): Promise<void> {
+  const reason = await urlBlockReason(url);
+  if (reason) {
+    throw new NetworkFetchError('fetch_failed', undefined, reason === 'Invalid URL' ? reason : 'URL not allowed');
   }
 }
 
@@ -177,7 +168,7 @@ async function fetchWithCookies(
   const deadline = Date.now() + FETCH_DEADLINE_MS;
 
   for (let redirects = 0; ; redirects++) {
-    assertFetchableUrl(currentUrl);
+    await assertFetchableUrl(currentUrl);
     const cookieHeader = cookieHeaderForUrl(cookies, currentUrl);
     const headers: Record<string, string> = cookieHeader ? { Cookie: cookieHeader } : {};
 
@@ -223,7 +214,7 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
     throw new NetworkFetchError(
       'fetch_failed',
       result.statusCode,
-      `Site returned HTTP ${result.statusCode}`,
+      `Site returned HTTP ${result.statusCode ?? 'error'}`,
       result.cookies,
     );
   }
@@ -238,7 +229,7 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
       throw new NetworkFetchError(
         'fetch_failed',
         retry.statusCode,
-        `Site returned HTTP ${retry.statusCode}`,
+        `Site returned HTTP ${retry.statusCode ?? 'error'}`,
         retry.cookies,
       );
     }
@@ -266,7 +257,10 @@ async function validateAndRetry(result: FetchResult, url: string): Promise<Fetch
  */
 export async function fetchUrl(url: string, jar: StoredCookie[] = []): Promise<FetchResult> {
   const cookies = sanitizeJar(jar);
-  assertFetchableUrl(url);
+  const literalBlock = urlLiteralBlockReason(url);
+  if (literalBlock) {
+    throw new NetworkFetchError('fetch_failed', undefined, literalBlock === 'Invalid URL' ? literalBlock : 'URL not allowed');
+  }
 
   // Attempt got-scraping for proper TLS fingerprinting. It does not honor
   // HTTP(S)_PROXY env vars, and a proxied environment makes its direct TLS

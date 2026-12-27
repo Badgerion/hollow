@@ -8,9 +8,12 @@ type LogTag = 'SYS' | 'GDG' | 'AI' | 'ACT' | 'OK' | 'WARN' | 'ERR';
 type Tier = 'hollow' | 'partial' | 'vdom' | 'mobile-api' | 'cache' | 'text';
 type ConnStatus = 'disconnected' | 'connecting' | 'connected' | 'polling' | 'error';
 
+// Ambient tab metadata from GET /api/sessions. Deliberately no session
+// IDs: they are bearer capabilities and the list endpoint is public.
+// Other sessions are display only; the Mirror's own session comes from
+// its URL.
 interface SessionTabEntry {
-  sessionId: string;
-  url: string;
+  origin: string | null;
   tier: Tier | null;
   confidence: number | null;
   updatedAt: number;
@@ -889,8 +892,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
 
   /* Populate URL bar when session URL becomes known */
   useEffect(() => {
-    const td = tabs.find(t => t.sessionId === sessionId);
-    const url = td?.url ?? (currentUrl !== '—' ? currentUrl : null);
+    const url = currentUrl !== '—' ? currentUrl : null;
     if (url && !navInput) setNavInput(url);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, sessionId, currentUrl]);
@@ -1086,8 +1088,7 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
   /* Derived */
   const isLive = status === 'connected' || status === 'polling';
   const ts = tier ? (TIER_STYLE[tier] ?? TIER_STYLE.partial) : null;
-  const tabData = tabs.find(t => t.sessionId === sessionId);
-  const tabUrl = tabData?.url ?? currentUrl;
+  const tabUrl = currentUrl;
   const shortTabUrl = tabUrl && tabUrl !== '—'
     ? tabUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 28)
     : sessionId ? `${sessionId.slice(5, 13)}…` : 'Hollow';
@@ -1220,16 +1221,15 @@ export function MatrixMirror({ sessionId }: { sessionId: string | null }) {
             </div>
 
             {/* Other sessions */}
-            {tabs.filter(t => t.sessionId !== sessionId).slice(0, 4).map(tab => (
+            {tabs.slice(0, 4).map((tab, i) => (
               <div
-                key={tab.sessionId}
-                className="hov-tab"
-                onClick={() => { window.location.href = `/mirror?session=${encodeURIComponent(tab.sessionId)}`; }}
-                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 10px', background: '#1a1a1c', borderRadius: '6px 6px 0 0', border: '1px solid rgba(255,255,255,0.06)', flexShrink: 0, maxWidth: 160, cursor: 'pointer' }}
+                key={`${tab.updatedAt}-${i}`}
+                title="Another active session (display only)"
+                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 10px', background: '#1a1a1c', borderRadius: '6px 6px 0 0', border: '1px solid rgba(255,255,255,0.06)', flexShrink: 0, maxWidth: 160 }}
               >
                 <HollowMark size={10} opacity={0.35} />
                 <span style={{ fontFamily: FONT, fontSize: 11, color: 'rgba(255,255,255,0.45)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 110 }}>
-                  {(tab.url ?? '').replace(/^https?:\/\/(www\.)?/, '').slice(0, 22) || 'Session'}
+                  {(tab.origin ?? '').replace(/^https?:\/\/(www\.)?/, '').slice(0, 22) || 'Session'}
                 </span>
               </div>
             ))}
