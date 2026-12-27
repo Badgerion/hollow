@@ -8,5 +8,5 @@ import { requireTab } from '@/lib/hollow/v2-http';
 export async function GET(_req: NextRequest, { params }: { params: { tabId: string } }): Promise<NextResponse> {
   const found = await requireTab(params.tabId);
   if (found instanceof NextResponse) return found;
-  return NextResponse.json({ status: found.tab.status, events: found.tab.events });
+  return NextResponse.json({ status: found.tab.status, events: found.tab.events, pendingChooser: found.tab.pendingChooser ?? null });
 }

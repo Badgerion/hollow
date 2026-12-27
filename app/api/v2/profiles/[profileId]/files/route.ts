@@ -1,7 +1,7 @@
 /**
  * Profile upload vault (phase 3).
  * POST multipart form field `file`, or JSON
- * { filename, contentType, dataBase64 }. Type and size checked with
+ * { filename, contentType, dataBase64, lastModified? }. Type and size checked with
  * the download quarantine rules; bytes stored by reference, metadata
  * returned. Attach with tab act { type: "set-file", elementId, fileId }
  * on a tab with the upload capability granted.
@@ -29,6 +29,7 @@ export async function POST(req: NextRequest, { params }: { params: { profileId: 
     let filename = 'upload';
     let contentType = 'application/octet-stream';
     let bytes: Buffer;
+    let lastModified: number | undefined;
     const requestType = req.headers.get('content-type') ?? '';
     if (requestType.includes('multipart/form-data')) {
       const form = await req.formData();
@@ -38,9 +39,12 @@ export async function POST(req: NextRequest, { params }: { params: { profileId: 
       }
       filename = file.name || filename;
       contentType = file.type || contentType;
+      if (Number.isFinite(file.lastModified) && file.lastModified > 0) {
+        lastModified = file.lastModified;
+      }
       bytes = Buffer.from(await file.arrayBuffer());
     } else {
-      let body: { filename?: string; contentType?: string; dataBase64?: string };
+      let body: { filename?: string; contentType?: string; dataBase64?: string; lastModified?: number };
       try { body = await req.json(); } catch {
         return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
       }
@@ -49,6 +53,9 @@ export async function POST(req: NextRequest, { params }: { params: { profileId: 
       }
       filename = body.filename ?? filename;
       contentType = body.contentType ?? contentType;
+      if (Number.isFinite(body.lastModified) && (body.lastModified ?? 0) > 0) {
+        lastModified = body.lastModified;
+      }
       bytes = Buffer.from(body.dataBase64, 'base64');
     }
     if (bytes.length > MAX_DOWNLOAD_BYTES) {
@@ -68,6 +75,7 @@ export async function POST(req: NextRequest, { params }: { params: { profileId: 
       bytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       at: Date.now(),
+      lastModified: lastModified ?? Date.now(),
     };
     await recordVaultFile(profile, record, bytes);
     return NextResponse.json({ file: record }, { status: 201 });

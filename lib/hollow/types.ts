@@ -312,8 +312,38 @@ export interface PerceiveRequest {
   storage?: StorageSnapshot;
 }
 
+/**
+ * A file chooser the page opened and hollow intercepted. Clicking a
+ * file input (directly, through a label, or through a custom button
+ * that creates and clicks a hidden input) does not block on an OS
+ * picker: the tab records a pending chooser with this descriptor and
+ * the agent resolves it with vault file references or cancels, the
+ * same event shape automation clients expect from a browser.
+ */
+export interface FileChooserInfo {
+  /** Pending chooser ID on the tab, when one is awaiting resolution. */
+  chooserId?: string;
+  /** Element ID of the file input, when it is in the document. */
+  elementId?: number;
+  multiple: boolean;
+  accept?: string | null;
+  capture?: string | null;
+  /** True while the chooser awaits resolve or cancel. */
+  pending?: boolean;
+  /** Element whose click opened the chooser. */
+  triggerElementId?: number;
+  /**
+   * True when a custom trigger created the input dynamically. Its
+   * change listener does not survive checkpoint serialization, so
+   * resolve re-clicks the trigger to recreate a wired input first.
+   */
+  dynamic?: boolean;
+}
+
 export interface ActAction {
-  type: 'fill' | 'click' | 'navigate' | 'scroll' | 'select' | 'hover' | 'submit' | 'set-file' | 'upload' | 'drop-file';
+  type: 'fill' | 'click' | 'navigate' | 'scroll' | 'select' | 'hover' | 'submit' | 'set-file' | 'upload' | 'drop-file'
+    // Tab-layer chooser completion, driven through the chooser endpoint.
+    | 'chooser-resolve' | 'chooser-cancel';
   elementId?: number;
   value?: string;
   url?: string;
@@ -324,6 +354,13 @@ export interface ActAction {
   deltaY?: number;
   /** set-file: profile vault file reference (v2). Bytes never travel here. */
   fileId?: string;
+  /**
+   * Multiple vault file references for set-file / upload / drop-file.
+   * Replaces any prior selection on the input; an empty array clears
+   * the selection. Inputs without the multiple attribute reject more
+   * than one file with a structured too-many-files failure.
+   */
+  fileIds?: string[];
 }
 
 export interface ActRequest {

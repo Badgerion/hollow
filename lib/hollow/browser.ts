@@ -79,6 +79,25 @@ export interface VaultFileRecord {
   bytes: number;
   sha256: string;
   at: number;
+  /** Preserved on constructed File objects; pages display and sort by it. */
+  lastModified?: number;
+}
+
+/**
+ * A file chooser awaiting agent resolution. Checkpointed on the tab
+ * so it survives across acts (page execution is ephemeral, the tab
+ * is not): click opens it, a later resolve or cancel act closes it.
+ */
+export interface PendingChooser {
+  chooserId: string;
+  elementId?: number;
+  multiple: boolean;
+  accept?: string | null;
+  capture?: string | null;
+  url: string | null;
+  openedAt: number;
+  triggerElementId?: number;
+  dynamic?: boolean;
 }
 
 export interface Profile {
@@ -122,9 +141,11 @@ export const DEFAULT_CAPABILITIES: TabCapabilities = {
 };
 
 export interface TabEvent {
-  type: 'status' | 'navigate' | 'capability-denied' | 'created' | 'download' | 'sequence' | 'tab-opened' | 'upload' | 'connection' | 'form-submit';
+  type: 'status' | 'navigate' | 'capability-denied' | 'created' | 'download' | 'sequence' | 'tab-opened' | 'upload' | 'connection' | 'form-submit' | 'file-chooser-opened' | 'file-chooser-resolved' | 'file-chooser-cancelled';
   detail: string;
   at: number;
+  /** Structured event payload, e.g. chooser descriptor on file-chooser-opened. */
+  data?: Record<string, unknown>;
 }
 
 export interface Tab {
@@ -133,7 +154,9 @@ export interface Tab {
   /** Tab that opened this one via window.open / target=_blank (phase 3). */
   openerTabId?: string;
   /** Vault file selections by elementId, re-applied at submit time. */
-  fileSelections: Record<string, string>;
+  fileSelections: Record<string, string[]>;
+  /** File chooser awaiting resolve or cancel, if one is open. */
+  pendingChooser?: PendingChooser | null;
   /** Live connection registry (phase 3): observed and keeper-held wires. */
   liveConnections: LiveConnectionRecord[];
   /** Last known window scroll offsets. */
@@ -513,7 +536,12 @@ export async function getTab(tabId: string): Promise<Tab | null> {
     tab.formValues ??= {};
     tab.chosenIds ??= [];
     tab.events ??= [];
-    tab.fileSelections ??= {};
+    // Migrate single-file selections (string) to arrays.
+    tab.fileSelections = Object.fromEntries(
+      Object.entries(tab.fileSelections ?? {}).map(([k, v]) =>
+        [k, Array.isArray(v) ? v : [v as unknown as string]]),
+    );
+    tab.pendingChooser ??= null;
     tab.liveConnections ??= [];
     tab.uploadSessions ??= [];
     tab.capabilities = { ...DEFAULT_CAPABILITIES, ...tab.capabilities };
@@ -568,6 +596,7 @@ export function publicTab(t: Tab) {
     formValues: t.formValues,
     openerTabId: t.openerTabId ?? null,
     fileSelections: t.fileSelections ?? {},
+    pendingChooser: t.pendingChooser ?? null,
     liveConnections: t.liveConnections ?? [],
     scrollState: t.scrollState ?? null,
     uploadSessions: t.uploadSessions ?? [],
@@ -592,7 +621,10 @@ export function capabilityForAction(actionType: string): keyof TabCapabilities |
     case 'fill': return 'fill';
     case 'click': case 'select': case 'scroll': case 'hover': return 'submit';
     case 'download': return 'download';
-    case 'set-file': case 'upload': case 'drop-file': return 'upload';
+    case 'set-file': case 'upload': case 'drop-file': case 'chooser-resolve': return 'upload';
+    // Cancelling an open chooser completes the click that opened it;
+    // it attaches nothing, so the submit grant (default on) covers it.
+    case 'chooser-cancel': return 'submit';
     case 'submit': return 'submit';
     case 'script': case 'evaluate': return 'script';
     default: return null;

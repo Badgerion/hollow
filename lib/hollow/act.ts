@@ -19,8 +19,8 @@ import { perceive } from './pipeline';
 import { getEmitter } from './sse-emitter';
 import { findFiberRoots, findFiberById } from './vdom';
 import type {
-  ActAction, ExecutionSettings, LiveConnectionRecord, PopupRecord,
-  SessionState, StorageHarvest, StorageSnapshot,
+  ActAction, ExecutionSettings, FileChooserInfo, LiveConnectionRecord,
+  PopupRecord, SessionState, StorageHarvest, StorageSnapshot,
 } from './types';
 import { harvestDocumentCookies, sanitizeJar } from './cookies';
 import { harvestStorage } from './storage';
@@ -57,6 +57,13 @@ export interface ActMeta {
   validationErrors?: ValidationError[];
   /** Upload flowchart outcome with terminal verification (phase 3). */
   uploadOutcome?: UploadOutcome;
+  /** File chooser opened by this action, awaiting resolve or cancel. */
+  fileChooser?: FileChooserInfo;
+  /** Pending chooser was resolved with files by this action. */
+  chooserResolved?: boolean;
+  /** Pending chooser was cancelled; cancelEventFired says whether the
+   * input was still in the page to receive the cancel event. */
+  chooserCancelled?: { cancelEventFired: boolean };
   networkRequests?: NetworkRequestRecord[];
 }
 
@@ -73,6 +80,7 @@ export interface VaultFile {
   filename: string;
   contentType: string;
   bytes: Buffer;
+  lastModified?: number;
 }
 
 export interface ActOptions {
@@ -82,14 +90,22 @@ export interface ActOptions {
   /** Vault files by fileId, resolved by the tab runtime (v2 uploads). */
   files?: Record<string, VaultFile>;
   /** Prior set-file selections by elementId, re-applied before actions
-   * so a file chosen in an earlier act is present at submit time. */
-  fileSelections?: Record<string, string>;
+   * so files chosen in an earlier act are present at submit time. */
+  fileSelections?: Record<string, string[]>;
+  /** Pending chooser descriptor from tab state (chooser resolve/cancel). */
+  pendingChooser?: FileChooserInfo & { url?: string | null };
 }
 
 const KNOWN_ACTIONS = new Set([
   'fill', 'click', 'navigate', 'scroll', 'select', 'hover', 'submit',
-  'set-file', 'upload', 'drop-file',
+  'set-file', 'upload', 'drop-file', 'chooser-resolve', 'chooser-cancel',
 ]);
+
+/** Vault references named by an action: fileIds wins, fileId is legacy single. */
+export function actionFileIds(action: ActAction): string[] {
+  if (Array.isArray(action.fileIds)) return action.fileIds;
+  return action.fileId ? [action.fileId] : [];
+}
 
 function validateAction(action: ActAction): string | null {
   if (!action || typeof action.type !== 'string') return 'action.type is required';
@@ -113,20 +129,42 @@ function validateAction(action: ActAction): string | null {
       return null;
     case 'set-file':
       if (action.elementId === undefined) return 'set-file requires `elementId`';
-      if (!action.fileId) return 'set-file requires `fileId` (profile vault reference)';
-      return null;
+      if (!action.fileId && action.fileIds === undefined) {
+        return 'set-file requires `fileId` or `fileIds` (profile vault references; empty fileIds clears)';
+      }
+      return fileIdsProblem(action);
     case 'upload':
-      if (!action.fileId) return 'upload requires `fileId` (profile vault reference)';
-      return null;
+      if (!action.fileId && action.fileIds === undefined) {
+        return 'upload requires `fileId` or `fileIds` (profile vault references; empty fileIds clears)';
+      }
+      return fileIdsProblem(action);
     case 'drop-file':
       if (action.elementId === undefined) return 'drop-file requires `elementId` (drop target)';
-      if (!action.fileId) return 'drop-file requires `fileId` (profile vault reference)';
+      if (!action.fileId && !(action.fileIds && action.fileIds.length > 0)) {
+        return 'drop-file requires `fileId` or non-empty `fileIds` (profile vault references)';
+      }
+      return fileIdsProblem(action);
+    case 'chooser-resolve':
+      if (!action.fileId && action.fileIds === undefined) {
+        return 'chooser-resolve requires `fileIds` (empty array clears the selection)';
+      }
+      return fileIdsProblem(action);
+    case 'chooser-cancel':
       return null;
     case 'scroll':
       return null; // elementId, x/y, deltas, or bare scroll-down all valid
     default:
       return null;
   }
+}
+
+function fileIdsProblem(action: ActAction): string | null {
+  if (action.fileIds !== undefined &&
+      (!Array.isArray(action.fileIds) || action.fileIds.some(id => typeof id !== 'string' || !id))) {
+    return '`fileIds` must be an array of vault file reference strings';
+  }
+  if (action.fileIds && action.fileIds.length > 50) return '`fileIds` is capped at 50 files';
+  return null;
 }
 
 function originOf(url: string): string | null {
@@ -165,21 +203,99 @@ function resolveTarget(
   return interactiveElements(document)[elementId - 1];
 }
 
-function setInputFiles(window: WindowT, target: HTMLElement, file: VaultFile): boolean {
+function constructDomFile(window: WindowT, file: VaultFile): unknown {
+  const win = window as unknown as { File: typeof File };
+  return new win.File([new Uint8Array(file.bytes)], file.filename, {
+    type: file.contentType || 'application/octet-stream',
+    ...(file.lastModified !== undefined ? { lastModified: file.lastModified } : {}),
+  });
+}
+
+/**
+ * Replace an input selection with vault files (empty array clears).
+ * Replace semantics always fire input/change at the call site, even
+ * when the same files are re-selected: deterministic for agents,
+ * where a human picker might treat re-selection as a cancel.
+ */
+function setInputFiles(window: WindowT, target: HTMLElement, files: VaultFile[]): boolean {
   try {
-    const win = window as unknown as {
-      File: typeof File; DataTransfer: typeof DataTransfer;
-    };
-    const domFile = new win.File([new Uint8Array(file.bytes)], file.filename, {
-      type: file.contentType || 'application/octet-stream',
-    });
+    const win = window as unknown as { DataTransfer: typeof DataTransfer };
     const dt = new win.DataTransfer();
-    dt.items.add(domFile as never);
+    for (const file of files) dt.items.add(constructDomFile(window, file) as never);
     (target as unknown as HTMLInputElement).files = dt.files as never;
-    return ((target as unknown as HTMLInputElement).files?.length ?? 0) > 0;
+    return ((target as unknown as HTMLInputElement).files?.length ?? 0) === files.length;
   } catch {
     return false;
   }
+}
+
+interface ResolvedFiles {
+  files: VaultFile[];
+  missingId?: string;
+}
+
+function resolveActionFiles(ctx: ApplyContext, action: ActAction): ResolvedFiles {
+  const files: VaultFile[] = [];
+  for (const fileId of actionFileIds(action)) {
+    const file = ctx.opts.files?.[fileId];
+    if (!file) return { files, missingId: fileId };
+    files.push(file);
+  }
+  return { files };
+}
+
+/**
+ * Policy node plus multiple enforcement for attaching files to an
+ * input. Returns a structured failure outcome, or null when attached
+ * (input/change events are the caller's to fire).
+ */
+function attachFilesToInput(
+  window: WindowT,
+  input: HTMLElement,
+  files: VaultFile[],
+  fileIds: string[],
+  mechanism: UploadMechanism,
+  session: SessionState,
+): UploadOutcome | null {
+  const multiple = (input as unknown as HTMLInputElement).multiple === true ||
+    input.hasAttribute?.('multiple');
+  if (!multiple && files.length > 1) {
+    return {
+      ...uploadFailure('too-many-files', 'policy',
+        `Input does not accept multiple files; ${files.length} files were supplied. ` +
+        'Supply one file, or target an input with the multiple attribute.',
+        mechanism, fileIds[0], files[0]?.filename),
+      fileIds, filenames: files.map(f => f.filename),
+    };
+  }
+  for (let i = 0; i < files.length; i++) {
+    const policy = checkUploadPolicy({
+      filename: files[i].filename, contentType: files[i].contentType,
+      bytes: files[i].bytes.length, accept: input.getAttribute?.('accept'),
+      maxBytes: MAX_DOWNLOAD_BYTES, origin: originOf(session.url),
+    });
+    if (policy) {
+      return {
+        ...uploadFailure(policy.code, policy.node, policy.message,
+          mechanism, fileIds[i], files[i].filename),
+        fileIds, filenames: files.map(f => f.filename),
+      };
+    }
+  }
+  if (!setInputFiles(window, input, files)) {
+    return {
+      ...uploadFailure('verification-fail', 'construct',
+        'Could not construct File objects on the target input.', mechanism,
+        fileIds[0], files[0]?.filename),
+      fileIds, filenames: files.map(f => f.filename),
+    };
+  }
+  return null;
+}
+
+function fireInputChange(window: WindowT, input: HTMLElement): void {
+  input.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }) as never);
+  input.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }) as never);
 }
 
 interface ApplyResult {
@@ -198,7 +314,7 @@ interface ApplyContext {
   domLiveConnections: LiveConnectionRecord[];
   domNetwork: NetworkRequestRecord[];
   networkBefore: number;
-  domChoosers: { accept?: string; multiple: boolean; element: unknown }[];
+  domChoosers: { accept?: string; multiple: boolean; capture?: string; element: unknown }[];
   choosersBefore: number;
 }
 
@@ -218,6 +334,29 @@ async function applyAction(
     const newPopups = ctx.domPopups.slice(ctx.popupsBefore);
     if (newPopups.length) meta.popups = [...(meta.popups ?? []), ...newPopups];
     if (ctx.domLiveConnections.length) meta.liveConnections = [...ctx.domLiveConnections];
+    // A click that activated a file input opened a chooser. Surface
+    // it as a pending chooser for the agent to resolve or cancel,
+    // unless this same action already supplied files (upload branch).
+    if (action.type === 'click' && !meta.fileChooser) {
+      const opened = ctx.domChoosers.slice(ctx.choosersBefore);
+      const last = opened[opened.length - 1];
+      if (last) {
+        const all = interactiveElements(document);
+        const idx = all.indexOf(last.element as HTMLElement);
+        const trigger = action.elementId !== undefined ? all[action.elementId - 1] : undefined;
+        const dynamic = !!trigger && trigger !== (last.element as HTMLElement) &&
+          trigger.tagName?.toLowerCase() !== 'label';
+        meta.fileChooser = {
+          ...(idx >= 0 ? { elementId: idx + 1 } : {}),
+          multiple: last.multiple,
+          accept: last.accept ?? null,
+          capture: last.capture ?? null,
+          pending: true,
+          ...(action.elementId !== undefined ? { triggerElementId: action.elementId } : {}),
+          ...(dynamic ? { dynamic: true } : {}),
+        };
+      }
+    }
   };
 
   // Scroll without an element scrolls the window.
@@ -239,39 +378,112 @@ async function applyAction(
   }
 
   if (action.type === 'upload' && action.elementId === undefined) {
-    const file = ctx.opts.files?.[action.fileId!];
-    if (!file) {
+    const fileIds = actionFileIds(action);
+    const { files, missingId } = resolveActionFiles(ctx, action);
+    if (missingId) {
       return { uploadOutcome: uploadFailure('unauthorized-reference', 'resolve',
-        `Vault file ${action.fileId} is not an authorized reference in this profile.`,
-        'unknown', action.fileId) };
+        `Vault file ${missingId} is not an authorized reference in this profile.`,
+        'unknown', missingId) };
     }
     const input = Array.from(document.querySelectorAll('input[type="file"]'))[0] as unknown as HTMLElement | undefined;
     if (!input) {
       return { uploadOutcome: uploadFailure('no-mechanism', 'mechanism',
         'Page has no file input. Pass elementId of an upload button or drop zone.',
-        'unknown', action.fileId, file.filename) };
+        'unknown', fileIds[0], files[0]?.filename) };
     }
-    const policy = checkUploadPolicy({
-      filename: file.filename, contentType: file.contentType,
-      bytes: file.bytes.length, accept: input.getAttribute?.('accept'),
-      maxBytes: MAX_DOWNLOAD_BYTES, origin: originOf(session.url),
-    });
-    if (policy) {
-      return { uploadOutcome: uploadFailure(policy.code, policy.node, policy.message,
-        'native-input', action.fileId, file.filename) };
-    }
-    if (!setInputFiles(window, input, file)) {
-      return { uploadOutcome: uploadFailure('verification-fail', 'construct',
-        'Could not construct File on the page file input.', 'native-input',
-        action.fileId, file.filename) };
-    }
-    input.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }) as never);
-    input.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }) as never);
+    const failed = attachFilesToInput(window, input, files, fileIds, 'native-input', session);
+    if (failed) return { uploadOutcome: failed };
+    fireInputChange(window, input);
     meta.inputType = 'file';
+    const inputIdx = interactiveElements(document).indexOf(input);
+    if (inputIdx >= 0) meta.elementId = inputIdx + 1;
     meta.uploadOutcome = {
-      status: 'submitted', mechanism: 'native-input', fileId: action.fileId,
-      filename: file.filename,
-      verification: { signal: 'pending', detail: 'Attached; awaiting network or page confirmation.' },
+      status: 'submitted', mechanism: 'native-input',
+      fileId: fileIds[0], filename: files[0]?.filename,
+      fileIds, filenames: files.map(f => f.filename),
+      verification: { signal: 'pending', detail: files.length
+        ? 'Attached; awaiting network or page confirmation.'
+        : 'Selection cleared.' },
+    };
+    await waitSettle(window, settleCapMs);
+    finishMeta();
+    return {};
+  }
+
+  // Pending chooser resolution. The chooser was opened by an earlier
+  // click act and checkpointed on the tab; this act rebuilds the
+  // page from the checkpoint and attaches to the same input (by
+  // elementId, falling back to the first input matching the chooser
+  // descriptor), or fires the cancel event the page listens for.
+  if (action.type === 'chooser-resolve' || action.type === 'chooser-cancel') {
+    const pending = ctx.opts.pendingChooser;
+    const findInput = (): HTMLElement | undefined => {
+      const elementId = action.elementId ?? pending?.elementId;
+      if (elementId !== undefined) {
+        const el = resolveTarget(window, document, session, elementId);
+        if (el && el.tagName?.toLowerCase() === 'input' &&
+            (el.getAttribute?.('type') ?? '').toLowerCase() === 'file') return el;
+      }
+      const inputs = Array.from(document.querySelectorAll('input[type="file"]')) as unknown as HTMLElement[];
+      return inputs.find(el =>
+        ((el as unknown as HTMLInputElement).multiple === true) === (pending?.multiple ?? false) &&
+        (el.getAttribute?.('accept') ?? null) === (pending?.accept ?? null)) ?? inputs[0];
+    };
+    let input = findInput();
+    if (action.type === 'chooser-resolve' && pending?.dynamic &&
+        pending.triggerElementId !== undefined) {
+      // The dynamic input in the checkpoint has no change listener:
+      // it was wired by page JS in a dead page execution. Re-click
+      // the trigger so the page recreates a wired input, then attach
+      // to that newest chooser input, as a same-execution picker would.
+      const trigger = resolveTarget(window, document, session, pending.triggerElementId);
+      if (trigger) {
+        const choosersBeforeResolve = ctx.domChoosers.length;
+        trigger.click();
+        await waitSettle(window, settleCapMs);
+        const reopened = ctx.domChoosers.slice(choosersBeforeResolve);
+        const fresh = reopened[reopened.length - 1]?.element as HTMLElement | undefined;
+        if (fresh) input = fresh;
+      }
+    }
+    if (action.type === 'chooser-cancel') {
+      let cancelEventFired = false;
+      if (input) {
+        input.dispatchEvent(new (window.Event as unknown as typeof Event)('cancel', { bubbles: true }) as never);
+        cancelEventFired = true;
+      }
+      meta.chooserCancelled = { cancelEventFired };
+      meta.inputType = 'file';
+      await waitSettle(window, settleCapMs);
+      finishMeta();
+      return {};
+    }
+    const fileIds = actionFileIds(action);
+    const { files, missingId } = resolveActionFiles(ctx, action);
+    if (missingId) {
+      return { uploadOutcome: uploadFailure('unauthorized-reference', 'resolve',
+        `Vault file ${missingId} is not an authorized reference in this profile.`,
+        'dynamic-chooser', missingId) };
+    }
+    if (!input) {
+      return { uploadOutcome: uploadFailure('no-mechanism', 'mechanism',
+        'Pending chooser input is no longer in the page. Cancel the chooser or click the upload trigger again.',
+        'dynamic-chooser', fileIds[0], files[0]?.filename) };
+    }
+    const failed = attachFilesToInput(window, input, files, fileIds, 'dynamic-chooser', session);
+    if (failed) return { uploadOutcome: failed };
+    fireInputChange(window, input);
+    meta.inputType = 'file';
+    meta.chooserResolved = true;
+    const idx = interactiveElements(document).indexOf(input);
+    if (idx >= 0) meta.elementId = idx + 1;
+    meta.uploadOutcome = {
+      status: 'submitted', mechanism: 'dynamic-chooser',
+      fileId: fileIds[0], filename: files[0]?.filename,
+      fileIds, filenames: files.map(f => f.filename),
+      verification: { signal: 'pending', detail: files.length
+        ? 'Attached via pending chooser; awaiting network or page confirmation.'
+        : 'Selection cleared via pending chooser.' },
     };
     await waitSettle(window, settleCapMs);
     finishMeta();
@@ -339,50 +551,51 @@ async function applyAction(
       if (targetTag !== 'input' || targetType !== 'file') {
         return { error: `Element ${action.elementId} is not a file input` };
       }
-      const file = ctx.opts.files?.[action.fileId!];
-      if (!file) {
+      const fileIds = actionFileIds(action);
+      const { files, missingId } = resolveActionFiles(ctx, action);
+      if (missingId) {
         return { uploadOutcome: uploadFailure('unauthorized-reference', 'resolve',
-          `Vault file ${action.fileId} is not an authorized reference in this profile.`,
-          'native-input', action.fileId) };
+          `Vault file ${missingId} is not an authorized reference in this profile.`,
+          'native-input', missingId) };
       }
-      const policy = checkUploadPolicy({
-        filename: file.filename, contentType: file.contentType,
-        bytes: file.bytes.length, accept: target.getAttribute?.('accept'),
-        maxBytes: MAX_DOWNLOAD_BYTES, origin: originOf(session.url),
-      });
-      if (policy) {
-        return { uploadOutcome: { ...uploadFailure(policy.code, policy.node, policy.message,
-          'native-input', action.fileId, file.filename) } };
-      }
-      if (!setInputFiles(window, target, file)) {
-        return { error: 'Could not attach vault file to the file input' };
-      }
-      target.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }));
-      target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
+      const failed = attachFilesToInput(window, target, files, fileIds, 'native-input', session);
+      if (failed) return { uploadOutcome: failed };
+      fireInputChange(window, target);
       meta.inputType = 'file';
+      meta.uploadOutcome = {
+        status: 'submitted', mechanism: 'native-input',
+        fileId: fileIds[0], filename: files[0]?.filename,
+        fileIds, filenames: files.map(f => f.filename),
+        verification: { signal: 'pending', detail: files.length
+          ? 'Attached; awaiting network or page confirmation.'
+          : 'Selection cleared.' },
+      };
 
     } else if (action.type === 'drop-file') {
-      const file = ctx.opts.files?.[action.fileId!];
-      if (!file) {
+      const fileIds = actionFileIds(action);
+      const { files, missingId } = resolveActionFiles(ctx, action);
+      if (missingId) {
         return { uploadOutcome: uploadFailure('unauthorized-reference', 'resolve',
-          `Vault file ${action.fileId} is not an authorized reference in this profile.`,
-          'drag-drop', action.fileId) };
+          `Vault file ${missingId} is not an authorized reference in this profile.`,
+          'drag-drop', missingId) };
       }
-      const policy = checkUploadPolicy({
-        filename: file.filename, contentType: file.contentType,
-        bytes: file.bytes.length, maxBytes: MAX_DOWNLOAD_BYTES,
-        origin: originOf(session.url),
-      });
-      if (policy) {
-        return { uploadOutcome: uploadFailure(policy.code, policy.node, policy.message,
-          'drag-drop', action.fileId, file.filename) };
+      for (let i = 0; i < files.length; i++) {
+        const policy = checkUploadPolicy({
+          filename: files[i].filename, contentType: files[i].contentType,
+          bytes: files[i].bytes.length, maxBytes: MAX_DOWNLOAD_BYTES,
+          origin: originOf(session.url),
+        });
+        if (policy) {
+          return { uploadOutcome: {
+            ...uploadFailure(policy.code, policy.node, policy.message,
+              'drag-drop', fileIds[i], files[i].filename),
+            fileIds, filenames: files.map(f => f.filename),
+          } };
+        }
       }
-      const win = window as unknown as { File: typeof File; DataTransfer: typeof DataTransfer };
-      const domFile = new win.File([new Uint8Array(file.bytes)], file.filename, {
-        type: file.contentType || 'application/octet-stream',
-      });
+      const win = window as unknown as { DataTransfer: typeof DataTransfer };
       const dt = new win.DataTransfer();
-      dt.items.add(domFile as never);
+      for (const file of files) dt.items.add(constructDomFile(window, file) as never);
       for (const type of ['dragenter', 'dragover', 'drop']) {
         const ev = new (window.Event as unknown as typeof Event)(type, {
           bubbles: true, cancelable: true,
@@ -391,38 +604,37 @@ async function applyAction(
         target.dispatchEvent(ev as never);
       }
       meta.inputType = 'file';
+      meta.uploadOutcome = {
+        status: 'submitted', mechanism: 'drag-drop',
+        fileId: fileIds[0], filename: files[0]?.filename,
+        fileIds, filenames: files.map(f => f.filename),
+        verification: { signal: 'pending', detail: 'Dropped; awaiting network or page confirmation.' },
+      };
     } else if (action.type === 'upload') {
       // File manager mechanism branch: native input, else click the
       // trigger and catch the dynamic chooser, else any file input
       // already in the page. No mechanism is a first-class outcome.
-      const file = ctx.opts.files?.[action.fileId!];
-      if (!file) {
+      const fileIds = actionFileIds(action);
+      const { files, missingId } = resolveActionFiles(ctx, action);
+      if (missingId) {
         return { uploadOutcome: uploadFailure('unauthorized-reference', 'resolve',
-          `Vault file ${action.fileId} is not an authorized reference in this profile.`,
-          'unknown', action.fileId) };
+          `Vault file ${missingId} is not an authorized reference in this profile.`,
+          'unknown', missingId) };
       }
       const attachTo = (input: HTMLElement, mechanism: UploadMechanism): ApplyResult | null => {
-        const policy = checkUploadPolicy({
-          filename: file.filename, contentType: file.contentType,
-          bytes: file.bytes.length, accept: input.getAttribute?.('accept'),
-          maxBytes: MAX_DOWNLOAD_BYTES, origin: originOf(session.url),
-        });
-        if (policy) {
-          return { uploadOutcome: uploadFailure(policy.code, policy.node, policy.message,
-            mechanism, action.fileId, file.filename) };
-        }
-        if (!setInputFiles(window, input, file)) {
-          return { uploadOutcome: uploadFailure('verification-fail', 'construct',
-            'Could not construct File on the target input.', mechanism,
-            action.fileId, file.filename) };
-        }
-        input.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }) as never);
-        input.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }) as never);
+        const failed = attachFilesToInput(window, input, files, fileIds, mechanism, session);
+        if (failed) return { uploadOutcome: failed };
+        fireInputChange(window, input);
         meta.inputType = 'file';
+        const inputIdx = interactiveElements(document).indexOf(input);
+        if (inputIdx >= 0) meta.elementId = inputIdx + 1;
         meta.uploadOutcome = {
-          status: 'submitted', mechanism, fileId: action.fileId,
-          filename: file.filename,
-          verification: { signal: 'pending', detail: 'Attached; awaiting network or page confirmation.' },
+          status: 'submitted', mechanism,
+          fileId: fileIds[0], filename: files[0]?.filename,
+          fileIds, filenames: files.map(f => f.filename),
+          verification: { signal: 'pending', detail: files.length
+            ? 'Attached; awaiting network or page confirmation.'
+            : 'Selection cleared.' },
         };
         return null;
       };
@@ -441,7 +653,7 @@ async function applyAction(
           return { uploadOutcome: uploadFailure('no-mechanism', 'mechanism',
             'Clicked the upload trigger but no file input or chooser appeared, and the page has no file input. ' +
             'Try drop-file on a drop zone, or set-file on a known input.',
-            'unknown', action.fileId, file.filename) };
+            'unknown', fileIds[0], files[0]?.filename) };
         }
         const failed = attachTo(anyInput, newChoosers.length ? 'dynamic-chooser' : 'native-input');
         if (failed) return failed;
@@ -521,22 +733,25 @@ function planWithFiles(
   ctx: ApplyContext,
   document: DocumentT,
 ): ReturnType<typeof planFormSubmission> {
-  const filesByInputName = new Map<string, FormFileEntry>();
+  const filesByInputName = new Map<string, FormFileEntry[]>();
   const fileInputs = Array.from(form.querySelectorAll('input[type="file"]')) as unknown as HTMLElement[];
   const all = interactiveElements(document);
   for (const input of fileInputs) {
     const name = input.getAttribute?.('name');
     if (!name) continue;
-    // Match by prior selection elementId, else by any vault file whose
-    // selection was recorded for this input position.
+    // Match by prior selection elementId: every vault file recorded
+    // for this input position rides the submission.
     const elementId = all.indexOf(input) + 1;
-    const fileId = ctx.opts.fileSelections?.[String(elementId)];
-    const file = fileId ? ctx.opts.files?.[fileId] : undefined;
-    if (file) {
-      filesByInputName.set(name, {
-        filename: file.filename, contentType: file.contentType, bytes: file.bytes,
-      });
+    const entries: FormFileEntry[] = [];
+    for (const fileId of ctx.opts.fileSelections?.[String(elementId)] ?? []) {
+      const file = ctx.opts.files?.[fileId];
+      if (file) {
+        entries.push({
+          filename: file.filename, contentType: file.contentType, bytes: file.bytes,
+        });
+      }
     }
+    if (entries.length) filesByInputName.set(name, entries);
   }
   return planFormSubmission(form as never, pageUrl, submitter as never, filesByInputName);
 }
@@ -551,7 +766,7 @@ export async function performAct(
   return performActSequence(sessionIdRaw, [action], expectedVersion, intervention, opts, true);
 }
 
-const SEQUENCE_FORBIDDEN = new Set(['back', 'forward', 'download', 'script', 'evaluate']);
+const SEQUENCE_FORBIDDEN = new Set(['back', 'forward', 'download', 'script', 'evaluate', 'chooser-resolve', 'chooser-cancel']);
 
 /**
  * Execute actions atomically in one page execution. A click that
@@ -625,13 +840,13 @@ export async function performActSequence(
   // Re-apply prior vault file selections so submit carries the file
   // even when set-file happened in an earlier act.
   if (opts.fileSelections && opts.files) {
-    for (const [elementId, fileId] of Object.entries(opts.fileSelections)) {
-      const file = opts.files[fileId];
-      if (!file) continue;
+    for (const [elementId, fileIds] of Object.entries(opts.fileSelections)) {
+      const files = fileIds.map(id => opts.files![id]).filter(Boolean);
+      if (!files.length) continue;
       const target = resolveTarget(window, document, session, Number(elementId));
       if (target && target.tagName?.toLowerCase() === 'input' &&
           (target.getAttribute?.('type') ?? '').toLowerCase() === 'file') {
-        setInputFiles(window, target, file);
+        setInputFiles(window, target, files);
       }
     }
   }
@@ -651,12 +866,14 @@ export async function performActSequence(
     const formMeta = metas.find(m => m.formSubmission);
     let uploadOutcome = uploadMeta?.uploadOutcome;
     const uploadAction = [...actions].reverse()
-      .find(a => a.type === 'set-file' || a.type === 'upload' || a.type === 'drop-file');
+      .find(a => a.type === 'set-file' || a.type === 'upload' || a.type === 'drop-file' || a.type === 'chooser-resolve');
     if (uploadAction || network.some(r => r.fileNames?.length) || formMeta) {
       const mechanism: UploadMechanism = uploadOutcome?.mechanism ??
         (uploadAction?.type === 'drop-file' ? 'drag-drop'
           : formMeta ? 'native-input' : 'immediate-js');
-      const file = uploadAction?.fileId ? opts.files?.[uploadAction.fileId] : undefined;
+      const actionIds = uploadAction ? actionFileIds(uploadAction) : [];
+      const actionFiles = actionIds.map(id => opts.files?.[id]).filter(Boolean) as VaultFile[];
+      const file = actionFiles[0];
       const requests = formMeta && !network.some(r => r.fileNames?.length)
         ? [{
             method: formMeta.formSubmission!.method,
@@ -664,15 +881,19 @@ export async function performActSequence(
             via: 'form' as const, route: 'multipart' as const,
             status: formMeta.formSubmission!.statusCode,
             ok: formMeta.formSubmission!.statusCode < 400,
-            fileNames: file ? [file.filename] : undefined,
-            bytesSent: file?.bytes.length,
+            fileNames: actionFiles.length ? actionFiles.map(f => f.filename) : undefined,
+            bytesSent: actionFiles.length
+              ? actionFiles.reduce((sum, f) => sum + f.bytes.length, 0) : undefined,
             at: Date.now(),
           }]
         : network;
       uploadOutcome = verifyUploadOutcome({
         mechanism,
-        fileId: uploadAction?.fileId ?? uploadOutcome?.fileId,
+        fileId: actionIds[0] ?? uploadOutcome?.fileId,
         filename: file?.filename ?? uploadOutcome?.filename,
+        fileIds: actionIds.length ? actionIds : uploadOutcome?.fileIds,
+        filenames: actionFiles.length
+          ? actionFiles.map(f => f.filename) : uploadOutcome?.filenames,
         requests,
         pageStateSignal: uploadOutcome?.status === 'submitted'
           ? `File attached via ${mechanism}.` : undefined,
@@ -687,6 +908,11 @@ export async function performActSequence(
         ...(live.length ? { liveConnections: live } : {}),
         ...(network.length ? { networkRequests: network } : {}),
         ...(uploadOutcome ? { uploadOutcome } : {}),
+        ...(metas.find(m => m.fileChooser)?.fileChooser
+          ? { fileChooser: metas.find(m => m.fileChooser)!.fileChooser } : {}),
+        ...(metas.some(m => m.chooserResolved) ? { chooserResolved: true } : {}),
+        ...(metas.find(m => m.chooserCancelled)?.chooserCancelled
+          ? { chooserCancelled: metas.find(m => m.chooserCancelled)!.chooserCancelled } : {}),
         ...(single ? {} : { sequence: { executed: metas.length, total: actions.length } }),
         ...extraPayload,
       },
@@ -702,6 +928,9 @@ export async function performActSequence(
         validationErrors: metas.flatMap(m => m.validationErrors ?? []),
         formSubmission: metas.find(m => m.formSubmission)?.formSubmission,
         uploadOutcome,
+        fileChooser: metas.find(m => m.fileChooser)?.fileChooser,
+        chooserResolved: metas.some(m => m.chooserResolved) || undefined,
+        chooserCancelled: metas.find(m => m.chooserCancelled)?.chooserCancelled,
         networkRequests: network.length ? network : undefined,
       },
     });

@@ -146,7 +146,7 @@ export function validateForm(form: AnyEl, submitter?: AnyEl | null): ValidationE
 export function gatherFormEntries(
   form: AnyEl,
   submitter?: AnyEl | null,
-  filesByInputName?: Map<string, FormFileEntry>,
+  filesByInputName?: Map<string, FormFileEntry[]>,
 ): FormEntry[] {
   const entries: FormEntry[] = [];
   const controls = form.querySelectorAll?.('input, select, textarea, button') ?? [];
@@ -170,19 +170,24 @@ export function gatherFormEntries(
     }
     if (type === 'file') {
       const vault = filesByInputName?.get(name);
-      if (vault) { entries.push({ name, file: vault }); continue; }
+      if (vault && vault.length > 0) {
+        for (const file of vault) entries.push({ name, file });
+        continue;
+      }
       const files = el.files as ArrayLike<{ name?: string; type?: string }> | undefined;
       if (files && files.length > 0) {
-        // DOM file without vault bytes: filename only entry, as a
+        // DOM files without vault bytes: filename only entries, as a
         // browser sends an empty file part when bytes are unavailable.
-        entries.push({
-          name,
-          file: {
-            filename: files[0].name ?? 'file',
-            contentType: files[0].type || 'application/octet-stream',
-            bytes: Buffer.alloc(0),
-          },
-        });
+        for (let i = 0; i < files.length; i++) {
+          entries.push({
+            name,
+            file: {
+              filename: files[i].name ?? 'file',
+              contentType: files[i].type || 'application/octet-stream',
+              bytes: Buffer.alloc(0),
+            },
+          });
+        }
       } else {
         entries.push({
           name,
@@ -213,7 +218,7 @@ export function planFormSubmission(
   form: AnyEl,
   pageUrl: string,
   submitter?: AnyEl | null,
-  filesByInputName?: Map<string, FormFileEntry>,
+  filesByInputName?: Map<string, FormFileEntry[]>,
 ): FormSubmissionPlan {
   const methodRaw = str(
     submitter?.getAttribute?.('formmethod') ?? form.getAttribute?.('method') ?? 'get',

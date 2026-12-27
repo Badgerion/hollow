@@ -37,11 +37,18 @@ export interface DOMResult {
   /** Page fetch/XHR requests recorded by the network engine (phase 3). */
   networkRequests: NetworkRequestRecord[];
   /** File inputs whose chooser was triggered (dynamic uploaders). */
-  fileChoosers: { accept?: string; multiple: boolean; element: unknown }[];
+  fileChoosers: FileChooserRecord[];
   externalResourcesLoaded: boolean;
   /** True when the page had external stylesheet links that were not loaded. */
   skippedExternalCss: boolean;
   timings: { parseMs: number; jsWaitMs: number };
+}
+
+export interface FileChooserRecord {
+  accept?: string;
+  multiple: boolean;
+  capture?: string;
+  element: unknown;
 }
 
 export interface BuildDOMOptions {
@@ -365,7 +372,32 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // verification. Delegation is to Happy DOM's own fetch/XHR so page
   // semantics (CORS, FormData encoding) stay browser-like.
   const networkRequests: NetworkRequestRecord[] = [];
-  const fileChoosers: { accept?: string; multiple: boolean; element: unknown }[] = [];
+  const fileChoosers: FileChooserRecord[] = [];
+  // File chooser interception. A click that activates a file input
+  // opens a chooser in a real browser; hollow records it instead of
+  // blocking, and the tab layer turns it into a pending chooser the
+  // agent resolves or cancels. Two activation paths must both be
+  // caught: programmatic input.click() (custom buttons creating
+  // hidden inputs, possibly detached) and label activation, which
+  // dispatches a click event on the input without calling click().
+  // Disabled inputs never open a chooser. A timestamp mark dedupes
+  // the two paths for one activation.
+  const recordChooser = (el: {
+    type?: string; accept?: string; multiple?: boolean; disabled?: boolean;
+    getAttribute?: (name: string) => string | null;
+    __hollowChooserAt?: number;
+  }) => {
+    if ((el.type ?? '').toLowerCase() !== 'file' || el.disabled) return;
+    const now = Date.now();
+    if (el.__hollowChooserAt && now - el.__hollowChooserAt < 100) return;
+    el.__hollowChooserAt = now;
+    fileChoosers.push({
+      accept: el.accept || undefined,
+      multiple: el.multiple === true,
+      capture: el.getAttribute?.('capture') ?? undefined,
+      element: el,
+    });
+  };
   try {
     const jar = sanitizeJar(options.cookies);
     const describeBody = (body: unknown): { bytes: number; fileNames: string[]; contentType?: string } => {
@@ -538,20 +570,11 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       };
     }
 
-    // Dynamic file chooser: custom buttons create a hidden input and
-    // click it. Record the chooser so the upload action can attach
-    // the vault file to exactly that input.
     const InputCtor = win.HTMLInputElement;
     if (InputCtor?.prototype?.click) {
       const originalClick = InputCtor.prototype.click;
-      InputCtor.prototype.click = function (this: { type?: string; accept?: string; multiple?: boolean }) {
-        if ((this.type ?? '').toLowerCase() === 'file') {
-          fileChoosers.push({
-            accept: this.accept || undefined,
-            multiple: this.multiple === true,
-            element: this,
-          });
-        }
+      InputCtor.prototype.click = function (this: Parameters<typeof recordChooser>[0]) {
+        recordChooser(this);
         return originalClick.call(this);
       };
     }
@@ -569,6 +592,16 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // Restore checkpoint overlay state (indeterminate, scroll, focus)
   // that attributes cannot express. No-op on fresh fetched HTML.
   restoreSerializedState(window.document);
+  try {
+    // Registered after document.write: listeners added before the
+    // write do not survive it. Capture phase so label activation,
+    // which dispatches click on the input, is recorded even when
+    // page handlers stop propagation.
+    window.document.addEventListener('click', (ev: { target?: unknown }) => {
+      const target = ev.target as Parameters<typeof recordChooser>[0] | undefined;
+      if (target && typeof target === 'object') recordChooser(target);
+    }, true);
+  } catch { /* chooser capture is best effort */ }
   const parseMs = Date.now() - parseStart;
 
   // Wait for microtasks, timers, and pending scripts to settle, but stop

@@ -36,6 +36,7 @@ export type UploadMechanism =
 export type UploadFailureCode =
   | 'unauthorized-reference'
   | 'policy-denied'
+  | 'too-many-files'
   | 'no-mechanism'
   | 'server-reject'
   | 'verification-fail'
@@ -53,6 +54,9 @@ export interface UploadOutcome {
   mechanism: UploadMechanism;
   fileId?: string;
   filename?: string;
+  /** All vault references attached by this action (multi-file). */
+  fileIds?: string[];
+  filenames?: string[];
   network?: {
     route: NetworkRequestRecord['route'];
     requests: NetworkRequestRecord[];
@@ -195,6 +199,8 @@ export function verifyUploadOutcome(input: {
   mechanism: UploadMechanism;
   fileId?: string;
   filename?: string;
+  fileIds?: string[];
+  filenames?: string[];
   requests: NetworkRequestRecord[];
   pageStateSignal?: string;
 }): UploadOutcome {
@@ -209,6 +215,7 @@ export function verifyUploadOutcome(input: {
       return {
         status: 'failed', mechanism: input.mechanism,
         fileId: input.fileId, filename: input.filename,
+        fileIds: input.fileIds, filenames: input.filenames,
         network: { route, requests, uploadSessionId, bytesSent },
         verification: {
           signal: 'none',
@@ -224,6 +231,7 @@ export function verifyUploadOutcome(input: {
       return {
         status: 'failed', mechanism: input.mechanism,
         fileId: input.fileId, filename: input.filename,
+        fileIds: input.fileIds, filenames: input.filenames,
         network: { route, requests, uploadSessionId, bytesSent },
         verification: { signal: 'none', detail: errored.error ?? 'Network error.' },
         failure: {
@@ -236,6 +244,7 @@ export function verifyUploadOutcome(input: {
       return {
         status: 'verified', mechanism: input.mechanism,
         fileId: input.fileId, filename: input.filename,
+        fileIds: input.fileIds, filenames: input.filenames,
         network: { route, requests, uploadSessionId, bytesSent },
         verification: {
           signal: 'http-2xx',
@@ -249,6 +258,7 @@ export function verifyUploadOutcome(input: {
     return {
       status: 'submitted', mechanism: input.mechanism,
       fileId: input.fileId, filename: input.filename,
+        fileIds: input.fileIds, filenames: input.filenames,
       verification: {
         signal: 'page-state',
         detail: `${input.pageStateSignal} No upload request yet; verification pending until the page submits.`,

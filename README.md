@@ -376,15 +376,36 @@ Phase 3 adds the rest of the browser surface:
   `preventDefault` keeps control, as in a browser.
 - **Upload file manager.** `POST /api/v2/profiles/:profileId/files`
   (multipart `file` field, or JSON `filename`/`contentType`/
-  `dataBase64`) stores a file in the profile vault with quarantine
-  type checks and a 10MB cap; bytes are never logged or listed. With
-  the `upload` tab capability granted, `{ type: "upload", elementId?,
-  fileId }` resolves the authorized vault reference, runs a policy
-  check (capability, accept attribute, size), constructs a real
-  `File`, and branches by mechanism: native file input, dynamic
-  chooser interception for custom buttons that create hidden inputs,
-  or, with `{ type: "drop-file", elementId, fileId }`, drag-and-drop
-  events carrying a `DataTransfer`. Page JS uploads through fetch
+  `dataBase64`/`lastModified?`) stores a file in the profile vault
+  with quarantine type checks and a 10MB cap; bytes are never logged
+  or listed, and `lastModified` is preserved on constructed `File`
+  objects. With the `upload` tab capability granted,
+  `{ type: "upload", elementId?, fileIds }` resolves the authorized
+  vault references, runs a policy check (capability, accept
+  attribute, size, multiple), constructs real `File` objects, and
+  branches by mechanism: native file input, dynamic chooser
+  interception for custom buttons that create hidden inputs, or,
+  with `{ type: "drop-file", elementId, fileIds }`, drag-and-drop
+  events carrying a `DataTransfer`. Multi-file is first class:
+  `fileIds` arrays on set-file, upload, and drop-file (single
+  `fileId` still works), inputs without the `multiple` attribute
+  reject more than one file with a structured `too-many-files`
+  failure, re-selection replaces the prior selection and always
+  fires input/change (deterministic for agents, where a human
+  picker might treat re-selection as a cancel), and an empty
+  `fileIds` array clears the selection.
+- **File chooser events.** Clicking a file input, its label, or a
+  custom upload button does not block on a picker: the act response
+  carries `fileChooser` (`elementId`, `multiple`, `accept`,
+  `capture`, `chooserId`), the tab checkpoints it as a pending
+  chooser with a `file-chooser-opened` event, and it survives across
+  acts. `POST /api/v2/tabs/:tabId/chooser` `{ fileIds }` resolves it
+  (upload capability required; dynamic inputs are re-triggered so
+  their change listener is alive), `{ cancel: true }` fires the
+  `cancel` event pages listen for. `GET` on the same route returns
+  the pending descriptor. Disabled inputs never open a chooser, and
+  resolving with none pending is a structured 409
+  `no-pending-chooser`, never a silent no-op. Page JS uploads through fetch
   `FormData`, XHR, presigned PUT, and chunked `Blob.slice` requests
   are intercepted by the network engine: SSRF-guarded, cookie jar
   applied, route classified (multipart / presigned-put / chunked),

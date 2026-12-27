@@ -5,7 +5,8 @@
  * Exposes tools that let any MCP-compatible AI agent search, load, and
  * interact with web pages through Hollow's GDG Spatial pipeline, plus
  * v2 browser tools: profiles and tabs with profile-scoped cookies and
- * storage, capability grants, atomic act sequences, and downloads.
+ * storage, capability grants, atomic act sequences, downloads, and
+ * vault uploads with a pending file chooser event model.
  * No Chromium. No BaaS.
  *
  * Transport:
@@ -56,6 +57,11 @@ interface HollowResponse {
   tab?: Record<string, unknown>;
   tabs?: Array<Record<string, unknown>>;
   download?: Record<string, unknown>;
+  file?: Record<string, unknown>;
+  fileChooser?: Record<string, unknown> | null;
+  uploadOutcome?: Record<string, unknown>;
+  chooserResolved?: boolean;
+  chooserCancelled?: Record<string, unknown>;
   sequence?: { executed: number; total: number };
   idempotentReplay?: boolean;
   // errors
@@ -136,7 +142,7 @@ function confidenceWarning(confidence: number | null | undefined, challenge?: Ch
 
 const server = new McpServer({
   name: 'hollow-mcp-server',
-  version: '0.3.0',
+  version: '0.4.0',
 });
 
 // ─── Tool: hollow_search ──────────────────────────────────────────────────────
@@ -549,7 +555,7 @@ let defaultProfileId: string | undefined;
 
 const TabActionSchema = z.object({
   type: z
-    .enum(['navigate', 'click', 'fill', 'scroll', 'select', 'hover', 'back', 'forward', 'download', 'reselect'])
+    .enum(['navigate', 'click', 'fill', 'scroll', 'select', 'hover', 'back', 'forward', 'download', 'reselect', 'set-file', 'upload', 'drop-file', 'submit'])
     .describe('Action type. reselect (sequence only) clicks the tab last chosen element.'),
   elementId: z.number().int().positive().optional()
     .describe('Element ID from gdgMap, required for click, fill, select, hover'),
@@ -558,6 +564,10 @@ const TabActionSchema = z.object({
   direction: z.enum(['up', 'down']).optional().describe('Scroll direction'),
   useChosenId: z.boolean().optional()
     .describe('Sequence only: use the tab last chosen element ID for this action'),
+  fileId: z.string().optional()
+    .describe('Single vault file reference for set-file, upload, drop-file (requires upload capability)'),
+  fileIds: z.array(z.string()).max(50).optional()
+    .describe('Vault file references for set-file, upload, drop-file; empty array clears the selection'),
 });
 
 function tabMapText(data: HollowResponse, header: string): string {
@@ -572,7 +582,7 @@ server.registerTool(
     title: 'Open a Browser Tab',
     description: `Open a tab in a Hollow profile (v2 browser layer). The profile holds the cookie jar, origin storage, history, and downloads shelf shared by its tabs, like Chrome. If profileId is omitted, a profile is created on first use and reused by this MCP server. If url is given, the tab perceives it immediately and returns the GDG map.
 
-Capabilities are per-tab grants: navigate, fill, submit default on; download and script default off.
+Capabilities are per-tab grants: navigate, fill, submit default on; download, upload, and script default off. Grant upload here if the tab will attach vault files.
 
 Args:
   - url (string, optional): Page to load in the new tab
@@ -589,6 +599,7 @@ Returns: profileId, tab (tabId, status, capabilities, currentUrl, stateVersion),
         fill: z.boolean().optional(),
         submit: z.boolean().optional(),
         download: z.boolean().optional(),
+        upload: z.boolean().optional(),
         script: z.boolean().optional(),
       }).optional().describe('Per-tab capability grants'),
       settings: z.object({
@@ -784,12 +795,21 @@ Args:
           structuredContent: { tab: data.tab, download: data.download, stateVersion: data.stateVersion },
         };
       }
+      const chooserNote = data.fileChooser
+        ? `\nFile chooser opened and pending: ${JSON.stringify(data.fileChooser)}. ` +
+          'Resolve with hollow_tab_upload { mechanism: "pending-chooser", fileIds } ' +
+          'or cancel with { mechanism: "cancel-chooser" }.'
+        : '';
+      const uploadNote = data.uploadOutcome
+        ? `\nUpload outcome: ${JSON.stringify(data.uploadOutcome)}` : '';
       return {
-        content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}`) }],
+        content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}`) + chooserNote + uploadNote }],
         structuredContent: {
           tab: data.tab, gdgMap: data.gdgMap, confidence: data.confidence,
           tier: data.tier, challenge: data.challenge ?? null,
           stateVersion: data.stateVersion, download: data.download ?? null,
+          fileChooser: data.fileChooser ?? null,
+          uploadOutcome: data.uploadOutcome ?? null,
         },
       };
     } catch (err) {
@@ -844,6 +864,164 @@ Args:
       };
     } catch (err) {
       return { content: [{ type: 'text' as const, text: formatError(err, 'tab_act_sequence') }], isError: true };
+    }
+  }
+);
+
+
+// ─── Tool: hollow_vault_file_create ───────────────────────────────────────────
+
+server.registerTool(
+  'hollow_vault_file_create',
+  {
+    title: 'Create a Vault File',
+    description: `Store a file in a profile upload vault and get a fileId reference back. Bytes are type and size checked (10MB cap, quarantine rules reject executables, scripts, and HTML even when mislabeled), stored by reference, and never listed or logged. Attach the fileId later with hollow_tab_upload on a tab granted the upload capability.
+
+If profileId is omitted, the profile this MCP server created or last used is reused, and one is created on first use.
+
+Args:
+  - filename (string, required)
+  - dataBase64 (string, required): File bytes, base64 encoded
+  - contentType (string, optional): MIME type, sniffed bytes win when they disagree
+  - lastModified (number, optional): Epoch ms preserved on constructed File objects
+  - profileId (string, optional)
+
+Returns: profileId and file metadata { id, filename, contentType, bytes, sha256, lastModified }.`,
+    inputSchema: z.object({
+      filename: z.string().min(1).max(255).describe('File name, e.g. resume.pdf'),
+      dataBase64: z.string().min(1).describe('File bytes, base64 encoded'),
+      contentType: z.string().optional().describe('MIME type'),
+      lastModified: z.number().int().positive().optional().describe('Epoch ms last modified'),
+      profileId: z.string().optional().describe('Existing profile ID'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  async ({ filename, dataBase64, contentType, lastModified, profileId }) => {
+    try {
+      let pid = profileId ?? defaultProfileId;
+      if (!pid) {
+        const created = await hollowFetch('/api/v2/profiles', { method: 'POST', body: {} });
+        const err = formatHollowError(created);
+        if (err) return { content: [{ type: 'text' as const, text: err }], isError: true };
+        pid = (created.profile as { profileId: string }).profileId;
+        defaultProfileId = pid;
+      }
+      const data = await hollowFetch(`/api/v2/profiles/${encodeURIComponent(pid)}/files`, {
+        method: 'POST',
+        body: {
+          filename, dataBase64,
+          ...(contentType ? { contentType } : {}),
+          ...(lastModified !== undefined ? { lastModified } : {}),
+        },
+      });
+      const err = formatHollowError(data);
+      if (err) return { content: [{ type: 'text' as const, text: err }], isError: true };
+      const file = data.file as { id: string; filename: string; bytes: number };
+      return {
+        content: [{ type: 'text' as const, text: `Vault file created in profile ${pid}: ${file.filename} (${file.bytes} bytes), fileId ${file.id}. Attach with hollow_tab_upload on a tab granted the upload capability.` }],
+        structuredContent: { profileId: pid, file: data.file },
+      };
+    } catch (err) {
+      return { content: [{ type: 'text' as const, text: formatError(err, 'vault_file_create') }], isError: true };
+    }
+  }
+);
+
+// ─── Tool: hollow_tab_upload ──────────────────────────────────────────────────
+
+server.registerTool(
+  'hollow_tab_upload',
+  {
+    title: 'Upload Vault Files in a Tab',
+    description: `Attach vault files (from hollow_vault_file_create) to a page upload mechanism in a tab. Requires the tab upload capability: grant it at hollow_tab_open with capabilities { "upload": true }. Without the grant the call is denied with capability_denied. Cancelling a pending chooser needs no upload grant.
+
+Mechanisms:
+  - auto (default): native file input, or click the elementId trigger and catch a dynamic hidden input. Omit elementId to use the first file input on the page.
+  - native-input / dynamic-chooser: same auto branch, named for intent.
+  - drag-drop: drop files on the elementId drop zone with a DataTransfer.
+  - pending-chooser: resolve a file chooser opened by an earlier click (hollow_tab_act returns fileChooser when one opens). fileIds may be empty to clear.
+  - cancel-chooser: cancel the pending chooser; the page receives the cancel event.
+
+Multiple files: pass several fileIds. Inputs without the multiple attribute reject more than one with a structured too-many-files failure. Empty fileIds clears the selection. Re-selection replaces the prior selection and always fires input/change.
+
+Returns the updated map plus uploadOutcome: verified with the server acceptance signal, submitted when the file reached page state only, or a structured failure naming the stage that stopped it.
+
+Args:
+  - tabId (string, required)
+  - fileIds (array of string, required unless cancelling): Vault references
+  - elementId (number, optional): File input, upload button, or drop zone
+  - mechanism (string, optional): auto, native-input, dynamic-chooser, drag-drop, pending-chooser, cancel-chooser
+  - expectedVersion (number, optional): Last stateVersion seen`,
+    inputSchema: z.object({
+      tabId: z.string().describe('Tab ID'),
+      fileIds: z.array(z.string()).max(50).optional()
+        .describe('Vault file references; empty array clears the selection'),
+      elementId: z.number().int().positive().optional()
+        .describe('File input, upload button, or drop zone element ID'),
+      mechanism: z.enum(['auto', 'native-input', 'dynamic-chooser', 'drag-drop', 'pending-chooser', 'cancel-chooser'])
+        .optional().describe('Upload mechanism, default auto'),
+      expectedVersion: z.number().int().nonnegative().optional().describe('Last stateVersion seen'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  async ({ tabId, fileIds, elementId, mechanism, expectedVersion }) => {
+    try {
+      const mech = mechanism ?? 'auto';
+      let data: HollowResponse;
+      if (mech === 'cancel-chooser' || mech === 'pending-chooser') {
+        data = await hollowFetch(`/api/v2/tabs/${encodeURIComponent(tabId)}/chooser`, {
+          method: 'POST',
+          body: mech === 'cancel-chooser'
+            ? { cancel: true, ...(expectedVersion !== undefined ? { expectedVersion } : {}) }
+            : { fileIds: fileIds ?? [], ...(expectedVersion !== undefined ? { expectedVersion } : {}) },
+        });
+      } else if (mech === 'drag-drop') {
+        if (elementId === undefined) {
+          return { content: [{ type: 'text' as const, text: 'drag-drop requires elementId of the drop zone.' }], isError: true };
+        }
+        data = await hollowFetch(`/api/v2/tabs/${encodeURIComponent(tabId)}/act`, {
+          method: 'POST',
+          body: {
+            action: { type: 'drop-file', elementId, fileIds: fileIds ?? [] },
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          },
+        });
+      } else {
+        data = await hollowFetch(`/api/v2/tabs/${encodeURIComponent(tabId)}/act`, {
+          method: 'POST',
+          body: {
+            action: {
+              type: 'upload', fileIds: fileIds ?? [],
+              ...(elementId !== undefined ? { elementId } : {}),
+            },
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          },
+        });
+      }
+      const err = formatHollowError(data);
+      if (err) {
+        const outcome = data.uploadOutcome
+          ? `\nUpload outcome: ${JSON.stringify(data.uploadOutcome)}` : '';
+        return { content: [{ type: 'text' as const, text: err + outcome }], isError: true };
+      }
+      const outcomeNote = data.uploadOutcome
+        ? `\nUpload outcome: ${JSON.stringify(data.uploadOutcome)}` : '';
+      const cancelNote = data.chooserCancelled
+        ? `\nChooser cancelled: ${JSON.stringify(data.chooserCancelled)}` : '';
+      return {
+        content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}`) + outcomeNote + cancelNote }],
+        structuredContent: {
+          tab: data.tab, gdgMap: data.gdgMap, confidence: data.confidence,
+          tier: data.tier, challenge: data.challenge ?? null,
+          stateVersion: data.stateVersion,
+          uploadOutcome: data.uploadOutcome ?? null,
+          fileChooser: data.fileChooser ?? null,
+          chooserResolved: data.chooserResolved ?? false,
+          chooserCancelled: data.chooserCancelled ?? null,
+        },
+      };
+    } catch (err) {
+      return { content: [{ type: 'text' as const, text: formatError(err, 'tab_upload') }], isError: true };
     }
   }
 );

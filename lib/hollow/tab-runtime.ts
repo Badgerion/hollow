@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'crypto';
 import { perceive } from './pipeline';
-import { performAct, performActSequence, type ActMeta } from './act';
+import { performAct, performActSequence, actionFileIds, type ActMeta } from './act';
 import { loadSession } from './session';
 import { buildDOM } from './dom';
 import { fetchDownload } from './downloads';
@@ -22,7 +22,7 @@ import {
   capabilityForAction, recordNavigation, appendHistory, saveTab,
   syncJarIntoProfile, getStoragePartition, applyStorageHarvest,
   recordDownload, CapabilityDeniedError, createTab, publicTab,
-  getVaultFileBytes,
+  getVaultFileBytes, type PendingChooser,
 } from './browser';
 import type {
   ActAction, HollowPerceiveResult, LiveConnectionRecord, PopupRecord,
@@ -131,16 +131,23 @@ async function resolveVaultFiles(
 ): Promise<Record<string, VaultFile>> {
   const wanted = new Set<string>();
   for (const action of actions) {
-    if (['set-file', 'upload', 'drop-file'].includes(action.type) && action.fileId) wanted.add(action.fileId);
+    if (['set-file', 'upload', 'drop-file', 'chooser-resolve'].includes(action.type)) {
+      for (const fileId of actionFileIds(action as ActAction)) wanted.add(fileId);
+    }
   }
-  for (const fileId of Object.values(tab.fileSelections ?? {})) wanted.add(fileId);
+  for (const fileIds of Object.values(tab.fileSelections ?? {})) {
+    for (const fileId of fileIds) wanted.add(fileId);
+  }
   const files: Record<string, VaultFile> = {};
   for (const fileId of wanted) {
     const record = profile.files.find(f => f.id === fileId);
     if (!record) continue;
     const bytes = await getVaultFileBytes(profile.profileId, fileId);
     if (bytes) {
-      files[fileId] = { filename: record.filename, contentType: record.contentType, bytes };
+      files[fileId] = {
+        filename: record.filename, contentType: record.contentType, bytes,
+        lastModified: record.lastModified ?? record.at,
+      };
     }
   }
   return files;
@@ -166,6 +173,9 @@ export async function tabPerceive(
     storage: partitionFor(profile, url),
   });
   const { storage, ...rest } = result;
+  if (opts.url && opts.url !== tab.currentUrl && tab.pendingChooser) {
+    tab.pendingChooser = null;
+  }
   registerObservedConnections(tab, result.liveConnections);
   if (result.scrollState) tab.scrollState = result.scrollState;
   await afterAction(profile, tab, url, result.stateVersion, 'navigate', storage ? [storage] : []);
@@ -196,14 +206,27 @@ function recordActionState(tab: Tab, actions: TabAction[], metas: ActMeta[]): vo
         tab.formValues[String(action.elementId)] = { value: action.value, at: Date.now() };
       }
     }
-    if ((action.type === 'set-file' || action.type === 'upload') && action.elementId !== undefined && action.fileId) {
-      tab.fileSelections ??= {};
-      tab.fileSelections[String(action.elementId)] = action.fileId;
-      tab.events.push({
-        type: 'upload',
-        detail: `vault file ${action.fileId} attached to element #${action.elementId}`,
-        at: Date.now(),
-      });
+    if (['set-file', 'upload', 'chooser-resolve'].includes(action.type)) {
+      const elementId = meta?.elementId ?? action.elementId;
+      const fileIds = actionFileIds(action as ActAction);
+      if (elementId !== undefined) {
+        tab.fileSelections ??= {};
+        if (fileIds.length === 0) {
+          delete tab.fileSelections[String(elementId)];
+          tab.events.push({
+            type: 'upload',
+            detail: `file selection cleared on element #${elementId}`,
+            at: Date.now(),
+          });
+        } else {
+          tab.fileSelections[String(elementId)] = fileIds;
+          tab.events.push({
+            type: 'upload',
+            detail: `vault file(s) ${fileIds.join(', ')} attached to element #${elementId}`,
+            at: Date.now(),
+          });
+        }
+      }
     }
     if ((action.type === 'click' || action.type === 'select') && action.elementId !== undefined) {
       tab.chosenIds.push({
@@ -306,15 +329,17 @@ async function resolveElementHref(tab: Tab, elementId: number): Promise<string |
 }
 
 function unauthorizedFileOutcome(profile: Profile, action: TabAction): TabActOutcome | null {
-  if (!['set-file', 'upload', 'drop-file'].includes(action.type)) return null;
-  if (action.fileId && profile.files.some(f => f.id === action.fileId)) return null;
+  if (!['set-file', 'upload', 'drop-file', 'chooser-resolve'].includes(action.type)) return null;
+  const fileIds = actionFileIds(action as ActAction);
+  const missing = fileIds.find(id => !profile.files.some(f => f.id === id));
+  if (!missing) return null;
   return {
     status: 404,
     payload: {
-      error: `Vault file ${action.fileId} is not an authorized reference in this profile.`,
+      error: `Vault file ${missing} is not an authorized reference in this profile.`,
       code: 'unauthorized-reference',
       uploadOutcome: {
-        status: 'failed', mechanism: 'unknown', fileId: action.fileId,
+        status: 'failed', mechanism: 'unknown', fileId: missing, fileIds,
         verification: { signal: 'none', detail: 'Reference resolution failed.' },
         failure: {
           code: 'unauthorized-reference', node: 'resolve',
@@ -347,6 +372,98 @@ function checkpointUploadSessions(tab: Tab, payload: Record<string, unknown>): v
   if (existing) Object.assign(existing, record);
   else tab.uploadSessions.push(record);
   if (tab.uploadSessions.length > 20) tab.uploadSessions = tab.uploadSessions.slice(-20);
+}
+
+
+/**
+ * Chooser lifecycle on the tab checkpoint: a click that opened a
+ * chooser records it pending with a file-chooser-opened event;
+ * resolve and cancel clear it with their own events. The pending
+ * descriptor survives across acts because it lives on the tab, not
+ * in the ephemeral page execution.
+ */
+function applyChooserLifecycle(tab: Tab, meta: ActMeta): void {
+  if (meta.fileChooser) {
+    const pending: PendingChooser = {
+      chooserId: randomUUID(),
+      ...(meta.fileChooser.elementId !== undefined
+        ? { elementId: meta.fileChooser.elementId } : {}),
+      multiple: meta.fileChooser.multiple,
+      accept: meta.fileChooser.accept ?? null,
+      capture: meta.fileChooser.capture ?? null,
+      url: tab.currentUrl,
+      openedAt: Date.now(),
+      ...(meta.fileChooser.triggerElementId !== undefined
+        ? { triggerElementId: meta.fileChooser.triggerElementId } : {}),
+      ...(meta.fileChooser.dynamic ? { dynamic: true } : {}),
+    };
+    tab.pendingChooser = pending;
+    tab.events.push({
+      type: 'file-chooser-opened',
+      detail: `file chooser opened${pending.elementId ? ` on element #${pending.elementId}` : ''}` +
+        `${pending.multiple ? ' (multiple)' : ''}${pending.accept ? ` accept=${pending.accept}` : ''}` +
+        `${pending.capture ? ` capture=${pending.capture}` : ''}; resolve or cancel via the chooser endpoint`,
+      at: Date.now(),
+      data: { ...pending },
+    });
+  }
+  if (meta.chooserResolved) {
+    tab.events.push({
+      type: 'file-chooser-resolved',
+      detail: 'pending file chooser resolved with vault file(s)',
+      at: Date.now(),
+      data: { chooserId: tab.pendingChooser?.chooserId ?? null },
+    });
+    tab.pendingChooser = null;
+  }
+  if (meta.chooserCancelled) {
+    tab.events.push({
+      type: 'file-chooser-cancelled',
+      detail: meta.chooserCancelled.cancelEventFired
+        ? 'pending file chooser cancelled; cancel event fired on the input'
+        : 'pending file chooser cancelled; input no longer in page, no cancel event fired',
+      at: Date.now(),
+      data: {
+        chooserId: tab.pendingChooser?.chooserId ?? null,
+        cancelEventFired: meta.chooserCancelled.cancelEventFired,
+      },
+    });
+    tab.pendingChooser = null;
+  }
+}
+
+/**
+ * Resolve or cancel the tab pending file chooser. Resolve requires
+ * the upload capability and authorized vault references; cancel
+ * fires the cancel event on the input. No pending chooser is a
+ * structured 409, never a silent no-op.
+ */
+export async function resolveTabChooser(
+  profile: Profile,
+  tab: Tab,
+  body: { fileIds?: string[]; fileId?: string; cancel?: boolean },
+  expectedVersion?: number,
+): Promise<TabActOutcome> {
+  if (!tab.pendingChooser) {
+    return {
+      status: 409,
+      payload: {
+        error: 'No pending file chooser on this tab. Click a file input, its label, or an upload button first.',
+        code: 'no-pending-chooser',
+      },
+    };
+  }
+  if (body.cancel) {
+    return tabAct(profile, tab, { type: 'chooser-cancel' }, expectedVersion);
+  }
+  const fileIds = body.fileIds ?? (body.fileId ? [body.fileId] : undefined);
+  if (fileIds === undefined) {
+    return {
+      status: 400,
+      payload: { error: 'Provide `fileIds` (empty array clears) or `cancel: true`.' },
+    };
+  }
+  return tabAct(profile, tab, { type: 'chooser-resolve', fileIds }, expectedVersion);
 }
 
 export async function tabAct(
@@ -405,10 +522,12 @@ export async function tabAct(
     storageForUrl: (url) => partitionFor(profile, url),
     files: await resolveVaultFiles(profile, tab, [action]),
     fileSelections: tab.fileSelections,
+    pendingChooser: tab.pendingChooser ?? undefined,
   });
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
 
   recordActionState(tab, [action], outcome.metas ?? [outcome.meta]);
+  applyChooserLifecycle(tab, outcome.meta);
   registerObservedConnections(tab, outcome.meta.liveConnections);
   if (outcome.meta.scrollState) tab.scrollState = outcome.meta.scrollState;
   if (outcome.meta.formSubmission) {
@@ -427,6 +546,9 @@ export async function tabAct(
   );
 
   const payload = { ...outcome.payload };
+  if (tab.pendingChooser && outcome.meta.fileChooser) {
+    payload.fileChooser = { ...outcome.meta.fileChooser, chooserId: tab.pendingChooser.chooserId };
+  }
   checkpointUploadSessions(tab, payload);
   if (payload.uploadOutcome) {
     const uo = payload.uploadOutcome as { status?: string; mechanism?: string };
