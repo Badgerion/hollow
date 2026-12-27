@@ -138,6 +138,68 @@ export interface DownloadFetchResult {
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function proxyConfigured(): boolean {
+  return !!(
+    process.env.HTTPS_PROXY || process.env.https_proxy ||
+    process.env.HTTP_PROXY || process.env.http_proxy ||
+    process.env.ALL_PROXY || process.env.all_proxy
+  );
+}
+
+async function gotDownloadHop(
+  url: string,
+  jar: StoredCookie[],
+  settings?: ExecutionSettings,
+): Promise<DownloadFetchResult | null> {
+  try {
+    const { gotScraping } = await import('got-scraping');
+    const cookieHeader = cookieHeaderForUrl(jar, url);
+    const response = await gotScraping({
+      url,
+      followRedirect: true,
+      throwHttpErrors: false,
+      responseType: 'buffer',
+      headers: {
+        ...(settings?.userAgent ? { 'User-Agent': settings.userAgent } : {}),
+        ...(settings?.locale ? { 'Accept-Language': settings.locale } : {}),
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+      timeout: { request: DOWNLOAD_DEADLINE_MS },
+    } as never) as unknown as {
+      statusCode: number;
+      body: Buffer;
+      headers: Record<string, string | string[] | undefined>;
+      url?: string;
+    };
+    if (response.statusCode >= 400 || !Buffer.isBuffer(response.body)) return null;
+    const rawSetCookie = response.headers['set-cookie'];
+    const cookies = captureSetCookies(
+      jar,
+      Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [],
+      url,
+    );
+    const bytes = response.body.subarray(0, MAX_DOWNLOAD_BYTES + 1);
+    const contentType = response.headers['content-type'];
+    const disposition = response.headers['content-disposition'];
+    return {
+      finalUrl: response.url ?? url,
+      filename: sanitizeFilename(
+        filenameFromDisposition(typeof disposition === 'string' ? disposition : null),
+        response.url ?? url,
+      ),
+      contentType: typeof contentType === 'string'
+        ? contentType.split(';')[0].trim().toLowerCase()
+        : undefined,
+      bytes: Buffer.from(bytes),
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      verdict: quarantineVerdict(typeof contentType === 'string' ? contentType : undefined, Buffer.from(bytes)),
+      cookies,
+    };
+  } catch {
+    return null;
+  }
+}
 const DOWNLOAD_DEADLINE_MS = 30_000;
 
 /**
@@ -189,6 +251,12 @@ export async function fetchDownload(
       if (redirects >= 10) throw new Error('Too many redirects');
       currentUrl = new URL(res.headers.get('location')!, currentUrl).toString();
       continue;
+    }
+    if (res.status === 403 && !proxyConfigured()) {
+      // Bot walls that refuse native fetch often accept the Chrome TLS
+      // fingerprint. Retry this hop via got-scraping in buffer mode.
+      const viaGot = await gotDownloadHop(currentUrl, cookies, settings);
+      if (viaGot) return viaGot;
     }
     if (res.status >= 400) throw new Error(`Site returned HTTP ${res.status}`);
 

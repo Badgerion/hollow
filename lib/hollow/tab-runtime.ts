@@ -156,7 +156,20 @@ async function captureDownload(
       },
     };
   }
-  const fetched = await fetchDownload(url, profile.cookies, profile.settings);
+  let fetched;
+  try {
+    fetched = await fetchDownload(url, profile.cookies, profile.settings);
+  } catch (err) {
+    return {
+      error: {
+        status: 502,
+        payload: {
+          error: err instanceof Error ? err.message : 'Download fetch failed',
+          code: 'download_failed',
+        },
+      },
+    };
+  }
   profile.cookies = mergeCookies(sanitizeJar(profile.cookies), sanitizeJar(fetched.cookies), fetched.finalUrl);
   const record: DownloadRecord = {
     id: randomUUID(),
