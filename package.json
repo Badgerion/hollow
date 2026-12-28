@@ -35,7 +35,8 @@
     "test:blackbox-a": "tsx scripts/test-blackbox-a.ts",
     "test:blackbox-b": "tsx scripts/test-blackbox-b.ts",
     "test:blackbox-c": "tsx scripts/test-blackbox-c.ts",
-    "test:outcome": "tsx scripts/test-outcome.ts"
+    "test:outcome": "tsx scripts/test-outcome.ts",
+    "test:act-latency": "tsx scripts/test-act-latency.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

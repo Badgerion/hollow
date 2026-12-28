@@ -36,7 +36,7 @@ import {
 } from './uploads';
 import { MAX_DOWNLOAD_BYTES } from './downloads';
 import { listActionable } from './actionable';
-import { waitForWindowModules } from './modules';
+import { windowModulesPending } from './modules';
 import type { NetworkRequestRecord } from './types';
 import {
   snapshotPage, evaluateOutcome, outcomeWarning,
@@ -88,6 +88,32 @@ export interface ActOutcome {
   /** IndexedDB metadata counts from the last harvest. */
   storageReport?: { indexedDB: import('./types').IndexedDBReport };
 }
+
+/**
+ * Where act wall-clock went, compact enough to ship every time.
+ * Budget: median act under 3s on form pages, p95 under 8s.
+ * Rebuild (page scripts re-executed so handlers exist) is the
+ * floor; settle caps bound the tail so an act degrades to a
+ * partial outcome with a warning instead of dying at the
+ * invocation limit. budgetExceeded flags a single act over the
+ * p95 budget, it does not mean the action failed: outcome says
+ * whether it committed.
+ */
+export interface ActTimings {
+  loadMs: number;
+  rebuildMs: number;
+  rebuildParseMs: number;
+  rebuildJsWaitMs: number;
+  fingerprintMs: number;
+  dispatchMs: number;
+  postPerceiveMs: number;
+  totalMs: number;
+  budgetMs: number;
+  budgetExceeded: boolean;
+}
+
+export const ACT_BUDGET_MS = 8_000;
+export const ACT_MEDIAN_TARGET_MS = 3_000;
 
 export interface VaultFile {
   filename: string;
@@ -592,30 +618,53 @@ function originOf(url: string): string | null {
   } catch { return null; }
 }
 
-async function waitSettle(window: { happyDOM: { waitUntilComplete: () => Promise<unknown> }; document?: { body?: { innerHTML?: string } | null } }, capMs: number): Promise<void> {
-  // waitUntilComplete does not track MessageChannel-scheduled work
-  // (React's scheduler posts renders through it), so a status update
-  // queued after an async upload could land after serialization.
-  // Poll DOM signature stability as the final authority, bounded.
-  const deadline = Date.now() + capMs;
+/**
+ * Post-dispatch quiescence, bounded by capMs.
+ *
+ * The old settle raced waitUntilComplete, which waits on every
+ * timer and task the page scheduled, analytics beacons included,
+ * so ordinary clicks routinely burned the full 2.5s cap waiting
+ * for work that could not change the outcome. Authority now is
+ * observable quiescence: DOM signature stable for 200ms, no
+ * pending same-origin mutation request (a cart POST, an upload,
+ * a form fetch still in flight is commit evidence not yet
+ * landed), and module work drained. Debounced widgets get their
+ * chance through the combobox options wait that follows.
+ */
+async function waitSettle(
+  window: { document?: { body?: { innerHTML?: string } | null } },
+  capMs: number,
+  network?: NetworkRequestRecord[],
+  pageUrl?: string,
+  minMs = 200,
+): Promise<void> {
+  const start = Date.now();
+  const deadline = start + capMs;
+  let pageOrigin = '';
+  try { pageOrigin = pageUrl ? new URL(pageUrl).origin : ''; } catch { /* keep empty */ }
   const signature = () => {
     try { return window.document?.body?.innerHTML?.length ?? 0; } catch { return 0; }
   };
+  const pendingMutation = () => (network ?? []).some(r =>
+    r.status === undefined && !r.error && r.method !== 'GET' &&
+    (() => { try { return new URL(r.url).origin === pageOrigin; } catch { return false; } })());
   try {
-    await Promise.race([
-      Promise.all([
-        window.happyDOM.waitUntilComplete(),
-        waitForWindowModules(window as object, capMs),
-      ]),
-      new Promise<void>(resolve => setTimeout(resolve, capMs)),
-    ]);
     let last = signature();
-    let stablePolls = 0;
-    while (Date.now() < deadline && stablePolls < 2) {
+    let lastChangeAt = start;
+    let lastNetworkCount = network?.length ?? 0;
+    while (Date.now() < deadline) {
       await new Promise<void>(resolve => setTimeout(resolve, 40));
-      const now = signature();
-      if (now === last) stablePolls++;
-      else { stablePolls = 0; last = now; }
+      const now = Date.now();
+      const sig = signature();
+      const netCount = network?.length ?? 0;
+      if (sig !== last || netCount !== lastNetworkCount) {
+        last = sig;
+        lastNetworkCount = netCount;
+        lastChangeAt = now;
+      }
+      const modulesPending = windowModulesPending(window as object) > 0;
+      if (now - start >= minMs && now - lastChangeAt >= 200 &&
+          !pendingMutation() && !modulesPending) return;
     }
   } catch { /* ignore */ }
 }
@@ -904,7 +953,7 @@ async function applyAction(
       document.dispatchEvent(new (window.Event as unknown as typeof Event)('scroll', { bubbles: true }) as never);
       window.dispatchEvent(new (window.Event as unknown as typeof Event)('scroll') as never);
     } catch { /* scroll event is best effort */ }
-    await waitSettle(window, settleCapMs);
+    await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
     meta.scrollState = { x: window.scrollX || 0, y: window.scrollY || 0 };
     finishMeta();
     return {};
@@ -938,7 +987,7 @@ async function applyAction(
         ? 'Attached; awaiting network or page confirmation.'
         : 'Selection cleared.' },
     };
-    await waitSettle(window, settleCapMs);
+    await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
     finishMeta();
     return {};
   }
@@ -973,7 +1022,7 @@ async function applyAction(
       if (trigger) {
         const choosersBeforeResolve = ctx.domChoosers.length;
         trigger.click();
-        await waitSettle(window, settleCapMs);
+        await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
         const reopened = ctx.domChoosers.slice(choosersBeforeResolve);
         const fresh = reopened[reopened.length - 1]?.element as HTMLElement | undefined;
         if (fresh) input = fresh;
@@ -987,7 +1036,7 @@ async function applyAction(
       }
       meta.chooserCancelled = { cancelEventFired };
       meta.inputType = 'file';
-      await waitSettle(window, settleCapMs);
+      await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
       finishMeta();
       return {};
     }
@@ -1018,7 +1067,7 @@ async function applyAction(
         ? 'Attached via pending chooser; awaiting network or page confirmation.'
         : 'Selection cleared via pending chooser.' },
     };
-    await waitSettle(window, settleCapMs);
+    await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
     finishMeta();
     return {};
   }
@@ -1211,7 +1260,7 @@ async function applyAction(
       } else {
         // Custom upload button: click triggers dynamic/hidden input.
         target.click();
-        await waitSettle(window, settleCapMs);
+        await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
         const newChoosers = ctx.domChoosers.slice(ctx.choosersBefore);
         const chooserInput = newChoosers[newChoosers.length - 1]?.element as HTMLElement | undefined;
         const anyInput = chooserInput ??
@@ -1237,7 +1286,7 @@ async function applyAction(
         ?? (window.Event as unknown as typeof Event);
       const ev = new SubmitEventCtor('submit', { bubbles: true, cancelable: true }) as Event;
       form.dispatchEvent(ev as never);
-      await waitSettle(window, settleCapMs);
+      await waitSettle(window, settleCapMs, ctx.domNetwork, session.url);
       finishMeta();
       if (ev.defaultPrevented) return {};
       return { formPlan: planWithFiles(form, session.url, submitter, ctx, document) };
@@ -1249,7 +1298,12 @@ async function applyAction(
       .removeEventListener('submit', submitListener, true);
   }
 
-  await waitSettle(window, settleCapMs);
+  // Click/submit/upload handlers often render on a short delay
+  // with no network in flight; give those a grace window before
+  // declaring quiescence. Fill/select read back synchronously.
+  const settleGraceMs = ['click', 'submit', 'upload', 'drop-file']
+    .includes(action.type) ? 700 : 200;
+  await waitSettle(window, settleCapMs, ctx.domNetwork, session.url, settleGraceMs);
   // Combobox fill/click: give debounced/async dropdown rendering a
   // bounded chance to land so the returned map carries the options
   // with IDs, instead of a value that looks filled and no way to
@@ -1257,7 +1311,7 @@ async function applyAction(
   if ((action.type === 'fill' || action.type === 'click' || action.type === 'select') &&
       isComboboxLike(target) && optionCount(document) <= optionsBefore) {
     await waitForOptions(document, optionsBefore);
-    await waitSettle(window, Math.min(settleCapMs, 600));
+    await waitSettle(window, Math.min(settleCapMs, 600), ctx.domNetwork, session.url);
   }
   // Let queued microtasks update submitEvent.prevented.
   await Promise.resolve();
@@ -1379,26 +1433,41 @@ export async function performActSequence(
     }
   }
 
+  const actStart = Date.now();
   const session = await loadSession(sessionId);
+  const loadMs = Date.now() - actStart;
   if (!session) {
     return { status: 404, payload: { error: `Session ${sessionIdRaw} not found or expired` }, meta };
   }
   assertExpectedVersion(session, expectedVersion);
 
-  const dom = await buildDOM(session.html, session.url, {
-    externalResources: 'full',
-    cookies: session.cookies,
-    storage: opts.storage,
-    settings: opts.settings,
-  });
+  // Fingerprinting the checkpoint is independent of rebuilding
+  // the live page: run both together so the checkpoint parse
+  // overlaps script fetching instead of adding to it. The act
+  // rebuild skips external CSS (handlers do not need it) and
+  // settles on the act profile (beacons do not block dispatch).
+  const rebuildStart = Date.now();
+  const fingerprintStart = Date.now();
+  const [dom, prints] = await Promise.all([
+    buildDOM(session.html, session.url, {
+      externalResources: 'full',
+      externalCss: false,
+      settleProfile: 'act',
+      cookies: session.cookies,
+      storage: opts.storage,
+      settings: opts.settings,
+    }),
+    actions.some(a => a.elementId !== undefined)
+      ? checkpointFingerprints(session) : Promise.resolve([] as TargetFingerprint[]),
+  ]);
+  const rebuildMs = Date.now() - rebuildStart;
+  const fingerprintMs = Math.min(rebuildMs, Date.now() - fingerprintStart);
   const { window, document, vitality } = dom;
   // If the checkpoint map showed an open dropdown, make sure it is
   // open again in this rebuilt page before resolving elementIds.
   if (actions.some(a => a.elementId !== undefined)) {
     await reopenCheckpointDropdown(window, document, session.html);
   }
-  const prints = actions.some(a => a.elementId !== undefined)
-    ? await checkpointFingerprints(session) : [];
   const resolve = makeTargetResolver(window, document, session, prints);
   const jsErrors = vitality.getErrors();
   const metas: ActMeta[] = [];
@@ -1444,7 +1513,9 @@ export async function performActSequence(
     extraPayload: Record<string, unknown> = {},
     finalMeta: Partial<ActMeta> = {},
   ): Promise<ActOutcome> => {
+    const postStart = Date.now();
     const result = await perceive(input);
+    const postPerceiveMs = Date.now() - postStart;
     if (result.storage) harvests.push(result.storage);
     const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: _domDelta, ...rest } = result;
     const popups = [...allPopups(), ...(resultPopups ?? [])];
@@ -1511,7 +1582,25 @@ export async function performActSequence(
       m.outcome = report;
       outcomes.push(report);
     });
-    const actWarning = outcomes.map(outcomeWarning).find(Boolean);
+    const outcomeWarn = outcomes.map(outcomeWarning).find(Boolean);
+    const totalMs = Date.now() - actStart;
+    const actTimings: ActTimings = {
+      loadMs,
+      rebuildMs,
+      rebuildParseMs: dom.timings.parseMs,
+      rebuildJsWaitMs: dom.timings.jsWaitMs,
+      fingerprintMs,
+      dispatchMs: Math.max(0, postStart - dispatchStart),
+      postPerceiveMs,
+      totalMs,
+      budgetMs: ACT_BUDGET_MS,
+      budgetExceeded: totalMs > ACT_BUDGET_MS,
+    };
+    const actWarning = outcomeWarn ?? (actTimings.budgetExceeded
+      ? `Act took ${totalMs}ms, over the ${ACT_BUDGET_MS}ms budget. ` +
+        'Outcome still reports whether it committed; rebuild of page ' +
+        'scripts dominates act latency on script-heavy pages.'
+      : undefined);
     return finish({
       status: 200,
       payload: {
@@ -1519,6 +1608,7 @@ export async function performActSequence(
         ...(outcomes.length ? { outcome: outcomes[outcomes.length - 1] } : {}),
         ...(single || outcomes.length <= 1 ? {} : { outcomes }),
         ...(actWarning ? { warning: actWarning } : {}),
+        actTimings,
         contentTrust: 'untrusted-page-content',
         ...(popups.length ? { popups } : {}),
         ...(live.length ? { liveConnections: live } : {}),
@@ -1672,6 +1762,7 @@ export async function performActSequence(
     return outcome;
   };
 
+  const dispatchStart = Date.now();
   let executed = 0;
   for (const action of actions) {
     const actionMeta: ActMeta = { actionType: action.type };

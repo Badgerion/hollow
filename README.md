@@ -250,7 +250,7 @@ Click a result by elementId with /api/act, or perceive its url directly.
   "expectedVersion": "optional",
   "intervention": "optional human instruction"
 }
-→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "outcome" }
+→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "outcome", "actTimings" }
 ```
 
 Every act response carries `outcome`, commit verification read back
@@ -283,6 +283,16 @@ option clicks report the combobox value before and after, so a pick
 that never commits is visible instead of silent. Sequences return
 per-action `outcomes` plus the final `outcome`, and a top-level
 `warning` appears whenever an outcome is `no-change` or `mismatch`.
+
+Every act also carries `actTimings`: load, page rebuild (parse and
+JS settle), checkpoint fingerprinting, dispatch and settle, and
+post-act perception, with `totalMs` against an 8s budget
+(`budgetExceeded` flags a slow act, outcome still says whether it
+committed). Median target is under 3s on form pages. Rebuilding
+page scripts so real handlers exist is the latency floor on
+script-heavy pages; settle waits are quiescence-based with caps,
+so acts degrade to a partial outcome with a warning instead of
+dying at the invocation limit.
 
 **GET /api/search?q=...**: search the web through Hollow
 

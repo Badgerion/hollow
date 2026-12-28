@@ -116,6 +116,20 @@ export interface BuildDOMOptions {
    * adding content. Stylesheets still load per externalResources.
    */
   disableJavaScriptEvaluation?: boolean;
+  /**
+   * Load external stylesheets. Default follows externalResources.
+   * Act rebuilds set false: click/fill handlers do not need CSS
+   * files, and fetching them is pure latency before dispatch.
+   * Inline styles still apply.
+   */
+  externalCss?: boolean;
+  /**
+   * act: rebuild exists so handlers register before dispatch, not
+   * to produce a map. Shorter quiet windows, and pending same-origin
+   * mutation/beacon requests do not block settling (boot data GETs
+   * still do). Default perceive profile is unchanged.
+   */
+  settleProfile?: 'perceive' | 'act';
 }
 
 /**
@@ -205,7 +219,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       // Happy DOM 21 disables JS evaluation and CSS file loading by
       // default; the old disable* flags are deprecated and ignored.
       enableJavaScriptEvaluation: !options.disableJavaScriptEvaluation,
-      enableCSSFileLoading: loadExternal,
+      enableCSSFileLoading: loadExternal && options.externalCss !== false,
       handleDisabledFileLoadingAsSuccess: true,
       enableFileSystemHttpRequests: false,
       suppressInsecureJavaScriptEnvironmentWarning: true,
@@ -902,11 +916,15 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // A module script on an SSR-rich page does not earn the long cap:
   // structure is already present and external bundles are skipped,
   // so an inline module or text churn must not hold the map.
+  const actProfile = options.settleProfile === 'act';
   let JS_EXECUTION_TIMEOUT = hasModuleScripts && !(ssrRich && mode !== 'full')
-    ? 12_000
+    ? (actProfile ? 8_000 : 12_000)
     : ssrRich && mode !== 'full' ? 1_500 : 3_000;
-  const MIN_SETTLE_MS = ssrRich && mode !== 'full' ? 300 : 600;
-  const LONG_CAP_MS = 12_000;
+  const MIN_SETTLE_MS = actProfile ? 250
+    : ssrRich && mode !== 'full' ? 300 : 600;
+  const QUIET_MS = actProfile ? 150 : 300;
+  const SINCE_WORK_MS = actProfile ? 200 : 400;
+  const LONG_CAP_MS = actProfile ? 8_000 : 12_000;
   const SPARSE_TIMER_GRACE_MS = 2_500;
   let jsExecutionTimedOut = false;
   const waitStart = Date.now();
@@ -976,7 +994,9 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       const isBootOrSameOrigin = (r: NetworkRequestRecord): boolean =>
         r.at - waitStart < 1_000 || isSameOrigin(r);
       const blockingNetwork = pendingNetwork.some(r =>
-        sparse || count < SSR_RICH_ACTIONABLE || isSameOrigin(r));
+        actProfile
+          ? isSameOrigin(r) && (r.method === 'GET' || sparse)
+          : sparse || count < SSR_RICH_ACTIONABLE || isSameOrigin(r));
       const pendingWork = modulePending || classicPending || blockingNetwork;
       if (pendingWork) workSeen = true;
       if (wasPending && !pendingWork) lastWorkEndAt = now;
@@ -1020,7 +1040,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         elapsed < SPARSE_TIMER_GRACE_MS &&
         !networkRequests.some(r => r.error);
       if (!pendingWork && !timerGracePending &&
-          elapsed >= MIN_SETTLE_MS && quietMs >= 300 && sinceWorkMs >= 400) {
+          elapsed >= MIN_SETTLE_MS && quietMs >= QUIET_MS && sinceWorkMs >= SINCE_WORK_MS) {
         resolve();
         return;
       }
@@ -1035,10 +1055,17 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     pollTimer = setTimeout(poll, 100);
   });
 
-  try {
-    await settlePromise;
-  } finally {
+  if (!jsEnabled) {
+    // Checkpoint re-read: no scripts ran, nothing can settle. The
+    // poll would only burn its minimum quiet window (about 400ms)
+    // on every act, twice: fingerprinting and post-act perception.
     if (pollTimer !== undefined) clearTimeout(pollTimer);
+  } else {
+    try {
+      await settlePromise;
+    } finally {
+      if (pollTimer !== undefined) clearTimeout(pollTimer);
+    }
   }
   if (process.env.HOLLOW_DEBUG_SETTLE === '1') {
     console.log(`[hollow/dom] settle resolved at ${Date.now() - waitStart}ms`);
@@ -1046,7 +1073,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // IndexedDB callbacks run on host timers Happy DOM cannot see;
   // drain them (bounded, no-op when unused) so DOM updates driven
   // by database reads land before serialization.
-  await indexedDB.drain(1500);
+  if (jsEnabled) await indexedDB.drain(1500);
   const jsWaitMs = Date.now() - waitStart;
 
   const finalHtml = serializeDocument(window.document, html);

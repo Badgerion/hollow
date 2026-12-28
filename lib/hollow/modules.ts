@@ -271,6 +271,43 @@ function cachedTransform(code: string, url: string): { code: string } {
 }
 const MAX_MODULES = 300;
 
+// Process-wide module code cache: every act rebuilds the page and
+// would otherwise re-fetch the same bundles over the network.
+// Only responses fetched without cookies are cached (a cookie can
+// personalize a bundle), bounded by bytes with a short TTL so a
+// redeployed bundle is picked up within minutes on a warm instance.
+const moduleCodeCache = new Map<string, { code: string; finalUrl: string; at: number; bytes: number }>();
+let moduleCodeCacheBytes = 0;
+const MODULE_CODE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const MODULE_CODE_CACHE_TTL_MS = 5 * 60_000;
+
+function cachedModuleCode(url: string): { code: string; finalUrl: string } | null {
+  const hit = moduleCodeCache.get(url);
+  if (!hit) return null;
+  if (Date.now() - hit.at > MODULE_CODE_CACHE_TTL_MS) {
+    moduleCodeCache.delete(url);
+    moduleCodeCacheBytes -= hit.bytes;
+    return null;
+  }
+  moduleCodeCache.delete(url);
+  moduleCodeCache.set(url, hit);
+  return { code: hit.code, finalUrl: hit.finalUrl };
+}
+
+function storeModuleCode(url: string, code: string, finalUrl: string): void {
+  const bytes = code.length;
+  if (bytes > MODULE_CODE_CACHE_MAX_BYTES) return;
+  const prior = moduleCodeCache.get(url);
+  if (prior) moduleCodeCacheBytes -= prior.bytes;
+  moduleCodeCache.set(url, { code, finalUrl, at: Date.now(), bytes });
+  moduleCodeCacheBytes += bytes;
+  while (moduleCodeCacheBytes > MODULE_CODE_CACHE_MAX_BYTES) {
+    const oldest = moduleCodeCache.keys().next().value as string;
+    moduleCodeCacheBytes -= moduleCodeCache.get(oldest)!.bytes;
+    moduleCodeCache.delete(oldest);
+  }
+}
+
 export class ModuleRuntime {
   private registry = new Map<string, ModuleRecord>();
   private pending = new Set<Promise<unknown>>();
@@ -346,6 +383,11 @@ export class ModuleRuntime {
     if (!this.opts.loadExternal) {
       throw new Error(`External module not loaded (external resources skipped): ${url}`);
     }
+    const cookieForUrl = cookieHeaderForUrl(this.jar, url);
+    if (!cookieForUrl) {
+      const hit = cachedModuleCode(url);
+      if (hit) return hit;
+    }
     let current = url;
     for (let hop = 0; hop <= 5; hop++) {
       const block = await urlBlockReason(current);
@@ -380,7 +422,9 @@ export class ModuleRuntime {
       if (this.totalBytes > MAX_MODULE_BYTES * 4) {
         throw new Error('Module graph exceeds total byte cap');
       }
-      return { code: buffer.toString('utf8'), finalUrl: current };
+      const code = buffer.toString('utf8');
+      if (!cookieForUrl) storeModuleCode(url, code, current);
+      return { code, finalUrl: current };
     }
     throw new Error(`Too many redirects fetching module: ${url}`);
   }
@@ -694,4 +738,9 @@ export function registerModuleRuntime(win: object, runtime: ModuleRuntime): void
 export async function waitForWindowModules(win: object, capMs: number): Promise<void> {
   const runtime = runtimesByWindow.get(win);
   if (runtime) await runtime.waitForModules(capMs);
+}
+
+/** Module entries/dynamic imports still in flight for a window. */
+export function windowModulesPending(win: object): number {
+  return runtimesByWindow.get(win)?.pendingCount ?? 0;
 }

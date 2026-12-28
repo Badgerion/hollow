@@ -64,6 +64,7 @@ interface HollowResponse {
   chooserResolved?: boolean;
   chooserCancelled?: Record<string, unknown>;
   sequence?: { executed: number; total: number };
+  actTimings?: Record<string, unknown>;
   outcome?: { status: string; committed: boolean; warning?: string; evidence?: Record<string, unknown> };
   outcomes?: Array<{ status: string; committed: boolean; warning?: string; evidence?: Record<string, unknown> }>;
   warning?: string;
@@ -454,7 +455,7 @@ Examples:
         challenge: data.challenge ?? null,
         actionableCount: data.actionableCount,
         tokenEstimate: data.tokenEstimate,
-        outcome: data.outcome ?? null,
+        outcome: data.outcome ?? null, actTimings: data.actTimings ?? null,
         warning: data.warning ?? null,
       };
       return {
@@ -866,7 +867,7 @@ Args:
           stateVersion: data.stateVersion, download: data.download ?? null,
           fileChooser: data.fileChooser ?? null,
           uploadOutcome: data.uploadOutcome ?? null,
-          outcome: data.outcome ?? null, warning: data.warning ?? null,
+          outcome: data.outcome ?? null, actTimings: data.actTimings ?? null, warning: data.warning ?? null,
         },
       };
     } catch (err) {
@@ -917,7 +918,7 @@ Args:
           stateVersion: data.stateVersion, sequence: data.sequence ?? null,
           idempotentReplay: data.idempotentReplay ?? false,
           download: data.download ?? null,
-          outcome: data.outcome ?? null, outcomes: data.outcomes ?? null,
+          outcome: data.outcome ?? null, actTimings: data.actTimings ?? null, outcomes: data.outcomes ?? null,
           warning: data.warning ?? null,
         },
       };
