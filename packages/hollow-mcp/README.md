@@ -46,6 +46,8 @@ claude mcp add hollow -- npx -y hollow-mcp
 
 Bot-challenge pages come back with a named `challenge` flag and capped confidence, so the agent knows it is looking at a captcha, not content.
 
+Act tools return `outcome` commit verification: status `committed`, `no-change`, `navigated`, `mismatch`, or `unknown`, with read-back evidence (field value, checked state, expected href vs actual URL, page delta, same-origin mutations). Confidence is map quality only, never action success. Branch on `outcome.committed`; `no-change` and `mismatch` mean the act did not take effect.
+
 ## Configuration
 
 | Env var | Default | Description |

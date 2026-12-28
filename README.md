@@ -250,8 +250,39 @@ Click a result by elementId with /api/act, or perceive its url directly.
   "expectedVersion": "optional",
   "intervention": "optional human instruction"
 }
-→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier" }
+→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "outcome" }
 ```
+
+Every act response carries `outcome`, commit verification read back
+after the act settles. Confidence describes map quality only, never
+whether the action worked. Branch on `outcome.committed`:
+
+```json
+"outcome": {
+  "status": "no-change",
+  "committed": false,
+  "action": "click",
+  "elementId": 26,
+  "target": "Add to cart",
+  "evidence": { "textChanged": false, "statusChanged": false,
+                "sameOriginMutations": 0, "requestsDuringAct": 4 },
+  "warning": "No observable change after this act..."
+}
+```
+
+Statuses: `committed` (intended change verified: field value,
+checked state, selected option, observable page delta, same-origin
+mutating request, popup, or download), `no-change` (nothing
+observable changed, do not assume it took effect), `navigated`
+(landed at the expected destination), `mismatch` (landed somewhere
+materially different from the clicked href, or a field holds a
+different value than intended), and `unknown` (evidence
+inconclusive, for example hover). Link clicks report `expectedHref`
+against `actualUrl` with ordinary redirects tolerated. Autocomplete
+option clicks report the combobox value before and after, so a pick
+that never commits is visible instead of silent. Sequences return
+per-action `outcomes` plus the final `outcome`, and a top-level
+`warning` appears whenever an outcome is `no-change` or `mismatch`.
 
 **GET /api/search?q=...**: search the web through Hollow
 

@@ -38,6 +38,10 @@ import { MAX_DOWNLOAD_BYTES } from './downloads';
 import { listActionable } from './actionable';
 import { waitForWindowModules } from './modules';
 import type { NetworkRequestRecord } from './types';
+import {
+  snapshotPage, evaluateOutcome, outcomeWarning,
+  type ActOutcomeReport, type PageSnapshot,
+} from './outcome';
 
 export interface ActMeta {
   actionType: string;
@@ -67,6 +71,11 @@ export interface ActMeta {
    * input was still in the page to receive the cancel event. */
   chooserCancelled?: { cancelEventFired: boolean };
   networkRequests?: NetworkRequestRecord[];
+  /** Commit verification for this action (see outcome.ts). */
+  outcome?: ActOutcomeReport;
+  /** Internal snapshots used to finalize outcome after navigation. */
+  outcomeSnapshots?: { before: PageSnapshot; after: PageSnapshot };
+  outcomeNavigationUrl?: string;
 }
 
 export interface ActOutcome {
@@ -1381,10 +1390,38 @@ export async function performActSequence(
           ? `File attached via ${mechanism}.` : undefined,
       });
     }
+    // Finalize commit verification now that the destination page
+    // (navigation, form submission, or the mutated page) is known.
+    const extraForm = (extraPayload.formSubmission ?? undefined) as
+      { method: string; actionUrl: string; statusCode?: number; finalUrl?: string; blocked?: string } | undefined;
+    const outcomes: ActOutcomeReport[] = [];
+    actions.forEach((act, i) => {
+      const m = metas[i];
+      if (!m?.outcomeSnapshots) return;
+      const report = evaluateOutcome(act, m.outcomeSnapshots.before, m.outcomeSnapshots.after, {
+        finalUrl: result.url,
+        navigationUrl: m.outcomeNavigationUrl,
+        formSubmission: m.formSubmission ?? extraForm,
+        validationErrorCount: m.validationErrors?.length,
+        uploadStatus: uploadOutcome?.status,
+        popupCount: m.popups?.length ?? 0,
+        downloadUrl: m.downloadUrl,
+        fileChooserOpened: !!m.fileChooser,
+        chooserResolved: m.chooserResolved,
+        chooserCancelled: !!m.chooserCancelled,
+        network: dom.networkRequests.slice(m.outcomeSnapshots.before.networkCount),
+      });
+      m.outcome = report;
+      outcomes.push(report);
+    });
+    const actWarning = outcomes.map(outcomeWarning).find(Boolean);
     return finish({
       status: 200,
       payload: {
         ...rest,
+        ...(outcomes.length ? { outcome: outcomes[outcomes.length - 1] } : {}),
+        ...(single || outcomes.length <= 1 ? {} : { outcomes }),
+        ...(actWarning ? { warning: actWarning } : {}),
         contentTrust: 'untrusted-page-content',
         ...(popups.length ? { popups } : {}),
         ...(live.length ? { liveConnections: live } : {}),
@@ -1414,6 +1451,7 @@ export async function performActSequence(
         chooserResolved: metas.some(m => m.chooserResolved) || undefined,
         chooserCancelled: metas.find(m => m.chooserCancelled)?.chooserCancelled,
         networkRequests: network.length ? network : undefined,
+        outcome: metas[metas.length - 1]?.outcome,
       },
     });
   };
@@ -1542,7 +1580,13 @@ export async function performActSequence(
     const actionMeta: ActMeta = { actionType: action.type };
     metas.push(actionMeta);
 
+    const targetBefore = action.elementId !== undefined
+      ? resolveTarget(window, document, session, action.elementId) : undefined;
+    const beforeSnap = snapshotPage(
+      window, document as unknown as Document, session.url, targetBefore, dom.networkRequests.length);
+
     if (action.type === 'navigate') {
+      actionMeta.outcomeSnapshots = { before: beforeSnap, after: beforeSnap };
       executed++;
       return navigateTo(action.url!);
     }
@@ -1556,12 +1600,28 @@ export async function performActSequence(
         choosersBefore: dom.fileChoosers.length,
       },
     );
+    {
+      const stillThere = targetBefore &&
+        (document as unknown as { contains?: (n: unknown) => boolean }).contains?.(targetBefore);
+      const targetAfter = stillThere ? targetBefore
+        : action.elementId !== undefined
+          ? resolveTarget(window, document, session, action.elementId) : undefined;
+      actionMeta.outcomeSnapshots = {
+        before: beforeSnap,
+        after: snapshotPage(window, document as unknown as Document, session.url, targetAfter,
+          dom.networkRequests.length),
+      };
+      if (applied.navigationUrl) actionMeta.outcomeNavigationUrl = applied.navigationUrl;
+    }
     if (applied.notFound) {
       window.happyDOM.close();
       return finish({
         status: 404,
         payload: {
           error: `Element ID ${action.elementId} not found`,
+          outcome: { status: 'no-change', committed: false, action: action.type,
+            elementId: action.elementId, evidence: {},
+            warning: 'Element ID did not resolve; nothing was acted on.' },
           ...(single ? {} : { sequence: { executed, total: actions.length, failedAt: executed } }),
         },
         meta: { ...meta, ...actionMeta },
