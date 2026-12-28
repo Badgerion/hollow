@@ -20,6 +20,38 @@ import { randomUUID } from 'crypto';
 import { injectStorage } from './storage';
 import { installIndexedDB, type IndexedDBController } from './indexeddb';
 import { serializeDocument, restoreSerializedState } from './serialize';
+import { ModuleRuntime, inertifyModuleScripts, installModuleInsertionHooks, registerModuleRuntime } from './modules';
+import { isActionable } from './actionable';
+export { isActionable };
+
+// A page's unhandled promise rejection is a page error, not a
+// browser crash: route it to active vitality monitors instead of
+// letting Node terminate the invocation.
+const rejectionSinks = new Set<(message: string) => void>();
+let rejectionHandlerInstalled = false;
+function registerRejectionSink(vitality: VitalityMonitor): void {
+  // Factory scope only: a sink closure created inside buildDOM
+  // would retain the whole build scope, window included.
+  const sink = (message: string) => vitality.capture(message);
+  rejectionSinks.add(sink);
+  setTimeout(() => rejectionSinks.delete(sink), 60_000).unref?.();
+}
+
+function ensureRejectionHandler(): void {
+  if (rejectionHandlerInstalled || typeof process === 'undefined') return;
+  rejectionHandlerInstalled = true;
+  process.on('unhandledRejection', (reason: unknown) => {
+    const message = `Unhandled rejection: ${
+      reason instanceof Error ? reason.message : String(reason)}`;
+    if (rejectionSinks.size === 0) {
+      console.error(`[hollow/dom] ${message}`);
+      return;
+    }
+    for (const sink of rejectionSinks) {
+      try { sink(message); } catch { /* sink gone */ }
+    }
+  });
+}
 
 export interface DOMResult {
   window: Window;
@@ -121,6 +153,8 @@ function getChooserHandlers(proto: { click: (this: ChooserInput) => void; [choos
 
 export async function buildDOM(html: string, url: string, options: BuildDOMOptions = {}): Promise<DOMResult> {
   const vitality = createVitalityMonitor();
+  ensureRejectionHandler();
+  registerRejectionSink(vitality);
 
   // Happy DOM loads subresources with direct sockets and ignores
   // HTTP(S)_PROXY, which crashes the process with unhandled EPROTO in
@@ -616,6 +650,71 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // without one (v1) it is ephemeral for this execution only.
   const indexedDB = installIndexedDB(window, options.storage?.indexedDB);
 
+  // ES module layer: Happy DOM's regex module compiler breaks on
+  // large bundles and falls back to classic evaluation, where
+  // import.meta is a syntax error. Intercept module scripts and
+  // execute them through hollow's parser-based transform instead.
+  const jsEnabled = !options.disableJavaScriptEvaluation;
+  const moduleRuntime = jsEnabled ? new ModuleRuntime(win, {
+    pageUrl: url,
+    cookies: options.cookies,
+    loadExternal,
+    userAgent: options.settings?.userAgent,
+    onError: (message, source) => vitality.capture(message, source),
+  }) : null;
+  if (moduleRuntime) {
+    registerModuleRuntime(win, moduleRuntime);
+    const scheduleScript = (script: {
+      getAttribute: (n: string) => string | null;
+      setAttribute: (n: string, v: string) => void;
+      textContent: string | null;
+    }) => {
+      const kind = script.getAttribute('data-hollow-module');
+      if (kind === 'importmap') {
+        moduleRuntime.setImportMap(script.textContent ?? '');
+        return;
+      }
+      if (kind !== 'module') return;
+      // Defer a tick: some loaders append the element, then set src.
+      moduleRuntime.trackPromise(new Promise<void>(resolve => {
+        setTimeout(() => {
+          void moduleRuntime.runEntry({
+            src: script.getAttribute('src'),
+            inlineCode: script.getAttribute('src') ? undefined : (script.textContent ?? ''),
+            integrity: script.getAttribute('integrity'),
+          }).then(resolve, resolve);
+        }, 0);
+      }));
+    };
+    installModuleInsertionHooks(win, (node) => {
+      const el = node as {
+        tagName?: string;
+        getAttribute?: (n: string) => string | null;
+        setAttribute?: (n: string, v: string) => void;
+        querySelectorAll?: (s: string) => ArrayLike<unknown>;
+        textContent?: string | null;
+      };
+      const scripts: typeof el[] = [];
+      if (el?.tagName?.toLowerCase() === 'script') scripts.push(el);
+      if (el?.querySelectorAll) {
+        for (const found of Array.from(el.querySelectorAll('script'))) {
+          scripts.push(found as typeof el);
+        }
+      }
+      for (const script of scripts) {
+        const type = (script.getAttribute?.('type') ?? '').trim().toLowerCase();
+        const existing = script.getAttribute?.('data-hollow-module');
+        const kind = existing ?? (type === 'module' ? 'module'
+          : type === 'importmap' ? 'importmap' : null);
+        if (!kind || !script.setAttribute) continue;
+        script.setAttribute('data-hollow-module', kind);
+        script.setAttribute('type', 'text/hollow-inert');
+        scheduleScript(script as never);
+      }
+    });
+    html = inertifyModuleScripts(html);
+  }
+
   // Write the HTML into the document
   const parseStart = Date.now();
   window.document.write(html);
@@ -623,6 +722,29 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // Restore checkpoint overlay state (indeterminate, scroll, focus)
   // that attributes cannot express. No-op on fresh fetched HTML.
   restoreSerializedState(window.document);
+  if (moduleRuntime) {
+    // Static module entries are deferred: execute after parsing, in
+    // document order. Import maps register before any module runs.
+    const inert = Array.from(
+      window.document.querySelectorAll('script[data-hollow-module]')
+    ) as unknown as Array<{
+      getAttribute: (n: string) => string | null; textContent: string | null;
+    }>;
+    for (const script of inert) {
+      if (script.getAttribute('data-hollow-module') === 'importmap') {
+        moduleRuntime.setImportMap(script.textContent ?? '');
+      }
+    }
+    let chain: Promise<void> = Promise.resolve();
+    for (const script of inert) {
+      if (script.getAttribute('data-hollow-module') !== 'module') continue;
+      const src = script.getAttribute('src');
+      const inlineCode = src ? undefined : (script.textContent ?? '');
+      const integrity = script.getAttribute('integrity');
+      chain = chain.then(() => moduleRuntime.runEntry({ src, inlineCode, integrity }));
+    }
+    moduleRuntime.trackPromise(chain);
+  }
   try {
     // Registered after document.write: listeners added before the
     // write do not survive it. Capture phase so label activation,
@@ -643,7 +765,10 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   //   settle window means rendering has finished or stalled.
   // - wipe: hydration destroying SSR content (BBC) is detected early so the
   //   pipeline can fall back to text extraction without burning the cap.
-  const JS_EXECUTION_TIMEOUT = ssrRich && mode !== 'full' ? 1_500 : 3_000;
+  const hasModuleScripts = /data-hollow-module="module"/.test(html);
+  const JS_EXECUTION_TIMEOUT = hasModuleScripts
+    ? 12_000
+    : ssrRich && mode !== 'full' ? 1_500 : 3_000;
   const MIN_SETTLE_MS = ssrRich && mode !== 'full' ? 300 : 600;
   let jsExecutionTimedOut = false;
   const waitStart = Date.now();
@@ -668,6 +793,14 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         resolve();
         return;
       }
+      const pendingWork = (moduleRuntime?.pendingCount ?? 0) > 0 ||
+        networkRequests.some(r => r.status === undefined && !r.error);
+      if (pendingWork && elapsed < JS_EXECUTION_TIMEOUT) {
+        stablePolls = 0;
+        lastCount = count;
+        pollTimer = setTimeout(poll, 100);
+        return;
+      }
       if (count === lastCount) stablePolls++;
       else { stablePolls = 0; lastCount = count; }
       if (elapsed >= MIN_SETTLE_MS && stablePolls >= 3) {
@@ -686,7 +819,13 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   });
 
   try {
-    await Promise.race([window.happyDOM.waitUntilComplete(), settlePromise]);
+    await Promise.race([
+      Promise.all([
+        window.happyDOM.waitUntilComplete(),
+        moduleRuntime ? moduleRuntime.waitForModules(JS_EXECUTION_TIMEOUT) : Promise.resolve(),
+      ]),
+      settlePromise,
+    ]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     vitality.capture(message);
@@ -735,36 +874,17 @@ export function isLayoutElement(el: Element): boolean {
   return !SKIP_TAGS.has(el.tagName.toLowerCase());
 }
 
-const ACTIONABLE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea']);
-const INTERACTIVE_ROLES = new Set([
-  'button', 'link', 'checkbox', 'radio', 'textbox',
-  'combobox', 'listbox', 'menuitem', 'tab', 'switch',
-]);
-
-export function isActionable(el: Element): boolean {
-  const tag = el.tagName.toLowerCase();
-  if (ACTIONABLE_TAGS.has(tag)) return true;
-
-  const role = el.getAttribute('role');
-  if (role && INTERACTIVE_ROLES.has(role)) return true;
-
-  if (el.hasAttribute('onclick')) return true;
-
-  const tabindex = el.getAttribute('tabindex');
-  if (tabindex !== null && tabindex !== '-1') return true;
-
-  return false;
-}
-
 export function getActionType(el: Element): 'click' | 'fill' | 'select' | 'hover' {
   const tag = el.tagName.toLowerCase();
   if (tag === 'input') {
     const type = (el.getAttribute('type') ?? 'text').toLowerCase();
-    const fillTypes = ['text', 'email', 'password', 'number', 'tel', 'url', 'search', 'date', 'time'];
+    const fillTypes = ['text', 'email', 'password', 'number', 'tel', 'url', 'search', 'date', 'time', 'datetime-local', 'month', 'week'];
     if (fillTypes.includes(type)) return 'fill';
     return 'click';
   }
   if (tag === 'textarea') return 'fill';
+  const editable = el.getAttribute('contenteditable');
+  if (editable !== null && editable.toLowerCase() !== 'false') return 'fill';
   if (tag === 'select') return 'select';
   return 'click';
 }

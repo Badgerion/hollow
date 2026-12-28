@@ -41,6 +41,12 @@ export interface ElementLayout {
   name?: string;
   /** Current field value. Never set for password or hidden inputs. */
   value?: string;
+  /** Human field label (label/aria/legend/preceding question text). */
+  label?: string;
+  /** Checkbox/radio checked state. */
+  checked?: boolean;
+  /** Not rendered (display:none / visibility:hidden) but still ID-addressable. */
+  hidden?: boolean;
 
   // Confidence signals
   isAbsolute: boolean;

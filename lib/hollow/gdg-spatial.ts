@@ -18,6 +18,7 @@
 
 import type { Window } from 'happy-dom';
 import { isActionable, getActionType, getVisibleText, isLayoutElement } from './dom';
+import { fieldLabel } from './actionable';
 import { resolveStyles } from './css-resolver';
 import type { LayoutBox, PrunedLayoutInfo } from './yoga-layout';
 import type { ElementLayout, LayoutContext } from './types';
@@ -40,7 +41,8 @@ export function buildElementTree(
   gridMeta: Map<Element, { col: number; row: number }>,
   gridColCounts: Map<Element, number>,
   structureOnly = false,
-  prunedStyles?: Map<Element, ReturnType<typeof resolveStyles>>
+  prunedStyles?: Map<Element, ReturnType<typeof resolveStyles>>,
+  ancestorHidden = false
 ): ElementLayout | null {
   if (!isLayoutElement(el)) return null;
 
@@ -63,7 +65,10 @@ export function buildElementTree(
     : prunedStyles
       ? (prunedStyles.get(el) ?? ({ display: 'block', visibility: 'visible', position: 'static', transform: 'none', flexDirection: 'row' } as ReturnType<typeof resolveStyles>))
       : resolveStyles(el, win);
-  if (!prunedStyles && (styles.visibility === 'hidden' || styles.display === 'none')) return null;
+  // Hidden subtrees keep their actionable IDs (canonical contract):
+  // dropping them shifts IDs versus act, which enumerates by DOM
+  // structure alone. They render marked hidden, without leaf text.
+  const hidden = ancestorHidden || styles.visibility === 'hidden' || styles.display === 'none';
 
   const tag = el.tagName.toLowerCase();
   const actionable = isActionable(el);
@@ -108,6 +113,12 @@ export function buildElementTree(
       ? (el.getAttribute('name') ?? el.getAttribute('aria-label') ?? el.getAttribute('id') ?? undefined)
       : undefined,
     value,
+    label: isField || actionable ? fieldLabel(el) : undefined,
+    checked: inputType === 'checkbox' || inputType === 'radio'
+      ? (el as unknown as { checked?: boolean }).checked === true ||
+        el.hasAttribute('checked')
+      : undefined,
+    hidden: hidden || undefined,
     isAbsolute: styles.position === 'absolute',
     isFixed: styles.position === 'fixed',
     hasTransform: !!(styles.transform && styles.transform !== 'none'),
@@ -126,7 +137,7 @@ export function buildElementTree(
   // Recurse into children
   for (const child of Array.from(el.children)) {
     const childLayout = buildElementTree(
-      child, win, layoutMap, gridLayouts, myContext, gridMeta, gridColCounts, structureOnly, prunedStyles
+      child, win, layoutMap, gridLayouts, myContext, gridMeta, gridColCounts, structureOnly, prunedStyles, hidden
     );
     if (childLayout) layout.children.push(childLayout);
   }
@@ -147,20 +158,23 @@ function coord(label: string, val: number): string {
 /** Label for an actionable element, including field name and value. */
 function actionableLabel(el: ElementLayout): string {
   const text = el.text ? ` "${el.text}"` : '';
+  const fieldLabelPart = el.label && el.label !== el.text
+    ? ` label:"${el.label.replace(/"/g, "'")}"` : '';
+  const statePart = `${el.checked ? ' checked' : ''}${el.hidden ? ' hidden' : ''}`;
   if (el.inputType) {
-    let label = `[${el.id}] input:${el.inputType}`;
+    let label = `[${el.id}] input:${el.inputType}${fieldLabelPart}`;
     if (el.placeholder) label += ` (${el.placeholder})`;
     if (el.name) label += ` name:${el.name}`;
     if (el.value) label += ` value:"${el.value.replace(/"/g, "'").slice(0, 40)}"`;
-    return label;
+    return label + statePart;
   }
   if (el.tag === 'textarea' || el.tag === 'select') {
-    let label = `[${el.id}] ${el.tag}${text}`;
+    let label = `[${el.id}] ${el.tag}${text}${fieldLabelPart}`;
     if (el.name) label += ` name:${el.name}`;
     if (el.value && el.tag === 'select') label += ` value:"${el.value.replace(/"/g, "'").slice(0, 40)}"`;
-    return label;
+    return label + statePart;
   }
-  return `[${el.id}] ${el.tag}${text}`;
+  return `[${el.id}] ${el.tag}${text}${fieldLabelPart}${statePart}`;
 }
 
 function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
@@ -255,6 +269,14 @@ const LEAF_TEXT_TAGS = new Set([
 ]);
 
 function renderTree(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
+  if (el.hidden && !el.isActionable) {
+    // Hidden container: no header or leaf text, but actionable
+    // descendants keep their lines and IDs.
+    for (const child of el.children) {
+      renderTree(child, indent, lines, structureOnly, pruned);
+    }
+    return;
+  }
   if (el.isActionable && el.id !== null) {
     renderElement(el, indent, lines, structureOnly, pruned);
     return;

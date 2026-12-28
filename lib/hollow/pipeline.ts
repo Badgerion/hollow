@@ -20,7 +20,9 @@ import { Worker, isMainThread } from 'worker_threads';
 import { fetchUrl, NetworkFetchError } from './network';
 import { tryMobileAPIBypass, tryCacheBypass, isReadOnlyUrl, shouldTryCacheFirst, isConsentWall, isFastRouteCandidate, fetchFastRoute } from './router';
 import type { FastRouteRaw } from './router';
-import { buildDOM } from './dom';
+import { buildDOM, getVisibleText, getActionType } from './dom';
+import { Window } from 'happy-dom';
+import { listActionable, fieldLabel } from './actionable';
 import { serializeDocument } from './serialize';
 import { calculateLayout, applyGridLayout } from './yoga-layout';
 import { generateGDGSpatial } from './gdg-spatial';
@@ -73,7 +75,15 @@ function isTextHeavyPage(html: string, url: string): boolean {
   const htmlKb = html.length / 1024;
   const isLowJS = scriptCount < 10 && htmlKb > 50;
 
-  return isKnownTextSite || (isLarge && isLowJS);
+  // A generic large page carrying a real form must not route to
+  // text extraction: form fields vanished from the map and agents
+  // could not fill what they could not see. Known text sites keep
+  // the fast path, with form fields included in their text map.
+  const hasFormFields = /<form[\s>]/i.test(html) &&
+    (/<(select|textarea)[\s>]/i.test(html) ||
+     /<input\b(?![^>]*\btype\s*=\s*["']?hidden\b)[^>]*>/i.test(html));
+
+  return isKnownTextSite || (isLarge && isLowJS && !hasFormFields);
 }
 
 // ─── Lightweight text-tier GDG generator ─────────────────────────────────────
@@ -109,18 +119,47 @@ function generateTextTierGDG(
     if (headings.length >= 30) break;
   }
 
-  // Links — skip anchors and javascript: hrefs
-  const links: { text: string; href: string }[] = [];
-  const linkRe = /<a\s[^>]*href=(["'])([^"']+)\1[^>]*>([\s\S]*?)<\/a>/gi;
-  let lm: RegExpExecArray | null;
-  while ((lm = linkRe.exec(html)) !== null) {
-    const href = lm[2].trim();
-    const text = stripTags(lm[3]).slice(0, 120);
-    if (text && !href.startsWith('#') && !href.startsWith('javascript:')) {
-      links.push({ text, href });
-    }
-    if (links.length >= 200) break;
-  }
+  // Actionable elements in canonical enumeration: text-map IDs are
+  // act elementIds, including form fields. Parsed without script
+  // execution so IDs reflect the server-rendered document act
+  // rebuilds from the checkpoint.
+  const actionableLines: string[] = [];
+  let actionableTotal = 0;
+  try {
+    const win = new Window({
+      url,
+      settings: {
+        enableJavaScriptEvaluation: false,
+        suppressInsecureJavaScriptEnvironmentWarning: true,
+      },
+    });
+    win.document.write(html);
+    win.document.close();
+    const elements = listActionable(win.document as never);
+    actionableTotal = elements.length;
+    elements.slice(0, 250).forEach((el, i) => {
+      const tag = el.tagName.toLowerCase();
+      const type = tag === 'input'
+        ? `:${(el.getAttribute('type') ?? 'text').toLowerCase()}` : '';
+      const text = getVisibleText(el, true);
+      const label = fieldLabel(el);
+      const parts = [`[${i + 1}] ${tag}${type}`];
+      if (text) parts.push(`"${text}"`);
+      if (label && label !== text) parts.push(`label:"${label.replace(/"/g, "'")}"`);
+      const name = el.getAttribute('name');
+      if (name) parts.push(`name:${name}`);
+      const placeholder = el.getAttribute('placeholder');
+      if (placeholder) parts.push(`(${placeholder})`);
+      if ((type === ':checkbox' || type === ':radio') &&
+          ((el as unknown as { checked?: boolean }).checked || el.hasAttribute('checked'))) {
+        parts.push('checked');
+      }
+      const href = el.getAttribute('href');
+      if (href) parts.push(`href:${href}`);
+      actionableLines.push(parts.join(' '));
+    });
+    win.happyDOM.close();
+  } catch { /* regex headings/content below still render */ }
 
   // Paragraphs
   const paragraphs: string[] = [];
@@ -152,9 +191,12 @@ function generateTextTierGDG(
     lines.push('');
   }
 
-  if (links.length > 0) {
-    lines.push('[Links:]');
-    links.forEach((l, i) => lines.push(`  [${i + 1}] a "${l.text}"  href:${l.href}`));
+  if (actionableLines.length > 0) {
+    lines.push('[Actionable:]');
+    for (const line of actionableLines) lines.push(`  ${line}`);
+    if (actionableTotal > actionableLines.length) {
+      lines.push(`  [${actionableTotal - actionableLines.length} more actionable elements not shown]`);
+    }
     lines.push('');
   }
 
@@ -166,7 +208,7 @@ function generateTextTierGDG(
   const gdgMap = lines.join('\n');
   return {
     gdgMap,
-    actionableCount: links.length,
+    actionableCount: actionableTotal,
     tokenEstimate: Math.ceil(gdgMap.length / 4),
   };
 }
@@ -781,6 +823,23 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       if (roots.length === 0) return null;
       const allNodes = roots.flatMap(root => traverseFiber(root));
       if (allNodes.length < 10) return null;
+      // Canonical ID remap: vdom map IDs must equal act elementIds.
+      const canonical = listActionable(document as never);
+      const idByElement = new Map<object, number>();
+      canonical.forEach((el, i) => idByElement.set(el as object, i + 1));
+      const remap = (nodes: typeof allNodes) => {
+        for (const node of nodes) {
+          const id = node.element ? idByElement.get(node.element) : undefined;
+          node.id = id ?? null;
+          node.isActionable = id !== undefined;
+          if (id !== undefined && node.element) {
+            const at = getActionType(node.element as Element);
+            node.actionType = at === 'hover' ? 'click' : at;
+          }
+          remap(node.children);
+        }
+      };
+      remap(allNodes);
       return generateVDOMMap(allNodes);
     });
 

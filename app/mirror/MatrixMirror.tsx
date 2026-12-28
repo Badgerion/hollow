@@ -244,10 +244,33 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
 </style>`;
   const script = `<script>
 (function(){
-  /* Must match the server act selector exactly (lib/hollow/act.ts
-     interactiveElements) or badge IDs point at different elements
-     server-side. Every match gets an ID, visible or not. */
-  var SEL='a, button, input:not([type="hidden"]), select, textarea, [role], [onclick], [tabindex]';
+  /* Must match the canonical actionable contract exactly
+     (lib/hollow/actionable.ts) or badge IDs point at different
+     elements server-side. Every match gets an ID, visible or not. */
+  var SEL='a, button, input, select, textarea, [role], [onclick], [tabindex], [contenteditable]';
+  var ROLES={button:1,link:1,checkbox:1,radio:1,textbox:1,searchbox:1,combobox:1,listbox:1,menuitem:1,menuitemcheckbox:1,menuitemradio:1,tab:1,switch:1,option:1,treeitem:1,slider:1,spinbutton:1};
+  function isActionable(el){
+    var tag=el.tagName.toLowerCase();
+    if(tag==='input')return (el.getAttribute('type')||'text').toLowerCase()!=='hidden';
+    if(tag==='button'||tag==='select'||tag==='textarea')return true;
+    if(tag==='a'&&el.hasAttribute('href'))return true;
+    var role=(el.getAttribute('role')||'').trim().toLowerCase();
+    if(role&&ROLES[role])return true;
+    if(el.hasAttribute('onclick'))return true;
+    var ti=el.getAttribute('tabindex');
+    if(ti!==null&&ti.trim()!=='-1')return true;
+    var ce=el.getAttribute('contenteditable');
+    if(ce!==null&&ce.toLowerCase()!=='false')return true;
+    return false;
+  }
+  function listActionable(){
+    return Array.from(document.querySelectorAll(SEL)).filter(function(el){
+      if(!isActionable(el))return false;
+      var n=el.parentElement;
+      while(n){var t=n.tagName.toLowerCase();if(t==='head'||t==='template'||t==='noscript'||t==='svg'||t==='math')return false;n=n.parentElement;}
+      return true;
+    });
+  }
   function applySkinIfUnstyled(){
     if(!document.body)return;
     /* Three signals must agree, because body alone lies: BBC reports a
@@ -307,7 +330,7 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
   }
   function init(){
     applySkinIfUnstyled();
-    var els=Array.from(document.querySelectorAll(SEL));
+    var els=listActionable();
     els.forEach(function(el,i){
       el.setAttribute('data-hollow-id',i+1);
       var tag=el.tagName.toLowerCase();
@@ -358,7 +381,7 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
       if(!e.data)return;
       if(e.data.type==='hollow:highlight'){
         document.querySelectorAll('[data-hollow-active]').forEach(function(el){el.removeAttribute('data-hollow-active');el.style.outline='';el.style.outlineOffset='';});
-        var t=Array.from(document.querySelectorAll(SEL))[e.data.id-1];
+        var t=listActionable()[e.data.id-1];
         if(t){t.setAttribute('data-hollow-active','1');t.style.outline='2px solid #0d9488';t.style.outlineOffset='2px';t.scrollIntoView({behavior:'smooth',block:'center'});}
       }
       if(e.data.type==='hollow:scrollTo'){

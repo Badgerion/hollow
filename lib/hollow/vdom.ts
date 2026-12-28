@@ -44,6 +44,8 @@ export interface VDOMNode {
   children: VDOMNode[];
   isActionable: boolean;
   actionType?: 'click' | 'fill' | 'select';
+  /** Host DOM element, for canonical ID remapping. Internal only. */
+  element?: object;
 }
 
 export interface VDOMResult {
@@ -78,9 +80,13 @@ const ACTIONABLE_HTML = new Set(['a', 'button', 'input', 'select', 'textarea']);
 function isActionableHost(fiber: Fiber): boolean {
   if (fiber.tag !== TAG_HOST_COMPONENT) return false;
   const tag = String(fiber.type ?? '').toLowerCase();
-  if (ACTIONABLE_HTML.has(tag)) return true;
   const p = fiber.pendingProps ?? {};
-  if (p.onClick || p.onChange || p.role === 'button' || p.role === 'link') return true;
+  if (tag === 'input') return String(p.type ?? 'text').toLowerCase() !== 'hidden';
+  if (tag === 'button' || tag === 'select' || tag === 'textarea') return true;
+  if (tag === 'a' && p.href !== undefined) return true;
+  if (p.onClick || p.onChange) return true;
+  if (typeof p.role === 'string' && p.role) return true;
+  if (p.tabIndex !== undefined && p.tabIndex !== -1) return true;
   return false;
 }
 
@@ -172,6 +178,8 @@ export function traverseFiber(rootFiber: Fiber): VDOMNode[] {
       children: [],
       isActionable: actionable,
       actionType: getActionType(fiber),
+      element: tag === TAG_HOST_COMPONENT && fiber.stateNode
+        ? fiber.stateNode as object : undefined,
     };
 
     parentChildren.push(node);

@@ -29,13 +29,15 @@
     "test:mirror-nav": "tsx scripts/test-mirror-nav.ts",
     "test:mirror-tabs": "tsx scripts/test-mirror-tabs.ts",
     "test:keeper-sse": "tsx scripts/test-keeper-sse.ts",
-    "test:react-upload": "tsx scripts/test-react-upload.ts"
+    "test:react-upload": "tsx scripts/test-react-upload.ts",
+    "test:modules-ids": "tsx scripts/test-modules-ids.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
     "@upstash/ratelimit": "^2.0.8",
     "@upstash/redis": "^1.37.0",
     "@vercel/functions": "^4.0.8",
+    "acorn": "^8.19.2",
     "chrome-remote-interface": "^0.34.0",
     "got-scraping": "^4.0.4",
     "happy-dom": "^21.0.4",

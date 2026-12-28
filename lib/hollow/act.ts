@@ -35,6 +35,8 @@ import {
   type UploadMechanism, type UploadOutcome,
 } from './uploads';
 import { MAX_DOWNLOAD_BYTES } from './downloads';
+import { listActionable } from './actionable';
+import { waitForWindowModules } from './modules';
 import type { NetworkRequestRecord } from './types';
 
 export interface ActMeta {
@@ -179,7 +181,10 @@ function originOf(url: string): string | null {
 async function waitSettle(window: { happyDOM: { waitUntilComplete: () => Promise<unknown> } }, capMs: number): Promise<void> {
   try {
     await Promise.race([
-      window.happyDOM.waitUntilComplete(),
+      Promise.all([
+        window.happyDOM.waitUntilComplete(),
+        waitForWindowModules(window as object, capMs),
+      ]),
       new Promise<void>(resolve => setTimeout(resolve, capMs)),
     ]);
   } catch { /* ignore */ }
@@ -189,22 +194,22 @@ type WindowT = Awaited<ReturnType<typeof buildDOM>>['window'];
 type DocumentT = Awaited<ReturnType<typeof buildDOM>>['document'];
 
 function interactiveElements(document: DocumentT): HTMLElement[] {
-  // Hidden inputs excluded: the GDG map does not assign them IDs, so
-  // including them here would shift every later elementId off the map.
-  return Array.from(
-    document.querySelectorAll('a, button, input:not([type="hidden"]), select, textarea, [role], [onclick], [tabindex]')
-  ) as unknown as HTMLElement[];
+  // Canonical enumeration shared with every map tier: elementId n
+  // here is map ID n, by construction.
+  return listActionable(document as never) as unknown as HTMLElement[];
 }
 
 function resolveTarget(
   window: WindowT, document: DocumentT, session: SessionState, elementId: number,
 ): HTMLElement | undefined {
+  const canonical = interactiveElements(document)[elementId - 1];
+  if (canonical) return canonical;
   if (session.tier === 'vdom') {
     const roots = findFiberRoots(window as unknown as Record<string, unknown>);
     const fiber = roots.length > 0 ? findFiberById(roots, elementId) : null;
     if (fiber?.stateNode) return fiber.stateNode as HTMLElement;
   }
-  return interactiveElements(document)[elementId - 1];
+  return undefined;
 }
 
 function constructDomFile(window: WindowT, file: VaultFile): unknown {
