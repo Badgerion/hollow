@@ -250,7 +250,7 @@ Click a result by elementId with /api/act, or perceive its url directly.
   "expectedVersion": "optional",
   "intervention": "optional human instruction"
 }
-→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "outcome", "actTimings" }
+→ { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "outcome", "actTimings", "execution" }
 ```
 
 Every act response carries `outcome`, commit verification read back
@@ -293,6 +293,21 @@ page scripts so real handlers exist is the latency floor on
 script-heavy pages; settle waits are quiescence-based with caps,
 so acts degrade to a partial outcome with a warning instead of
 dying at the invocation limit.
+
+Repeat acts on the same tab may dispatch on a keeper-held live
+page instead of rebuilding: the live document and its JS state
+are retained in-process for a bounded TTL (default 180s, capped
+page count and size, LRU eviction), keyed by profile and tab.
+The checkpoint is still written after every act and remains the
+source of truth; navigation, a real form submission, an act
+error, expiry, or a checkpoint version mismatch discards the
+held page and the next act rebuilds. `execution` in the response
+(and in `actTimings`) says which path served the act:
+`keeper-live` or `rebuilt`. Hosted hollow only gets keeper hits
+while a warm instance serves the repeat act, since instances
+freeze between requests and routing is not sticky; self-hosted
+holds last the full TTL. JS-held state surviving repeat acts is
+the continuity win, faster repeat acts are the latency win.
 
 **GET /api/search?q=...**: search the web through Hollow
 

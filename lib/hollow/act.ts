@@ -42,6 +42,10 @@ import {
   snapshotPage, evaluateOutcome, outcomeWarning,
   type ActOutcomeReport, type PageSnapshot,
 } from './outcome';
+import {
+  acquireLivePage, retainLivePage, invalidateLivePage, withLivePageLock,
+  hashString, hashJson, type ExecutionPath, type HeldLivePage,
+} from './live-keeper';
 
 export interface ActMeta {
   actionType: string;
@@ -100,6 +104,10 @@ export interface ActOutcome {
  * whether it committed.
  */
 export interface ActTimings {
+  /** keeper-live: dispatched on the retained live page, no rebuild.
+   * rebuilt: page scripts re-executed from the checkpoint. */
+  execution: ExecutionPath;
+  keeperHit: boolean;
   loadMs: number;
   rebuildMs: number;
   rebuildParseMs: number;
@@ -133,6 +141,8 @@ export interface ActOptions {
   fileSelections?: Record<string, string[]>;
   /** Pending chooser descriptor from tab state (chooser resolve/cancel). */
   pendingChooser?: FileChooserInfo & { url?: string | null };
+  /** Keeper isolation key: profile plus tab in v2, session in v1. */
+  keeperKey?: string;
 }
 
 const KNOWN_ACTIONS = new Set([
@@ -1416,6 +1426,21 @@ export async function performActSequence(
   opts: ActOptions = {},
   single = false,
 ): Promise<ActOutcome> {
+  const keeperKey = opts.keeperKey ??
+    `session:${sessionIdRaw.replace(/^sess:/, '')}`;
+  return withLivePageLock(keeperKey, () =>
+    performActSequenceInner(sessionIdRaw, actions, expectedVersion, intervention, opts, single, keeperKey));
+}
+
+async function performActSequenceInner(
+  sessionIdRaw: string,
+  actions: ActAction[],
+  expectedVersion: number | undefined,
+  intervention: string | undefined,
+  opts: ActOptions,
+  single: boolean,
+  keeperKey: string,
+): Promise<ActOutcome> {
   const meta: ActMeta = { actionType: single ? actions[0]?.type ?? 'act' : 'sequence' };
   const sessionId = sessionIdRaw.replace(/^sess:/, '');
 
@@ -1450,22 +1475,43 @@ export async function performActSequence(
   // overlaps script fetching instead of adding to it. The act
   // rebuild skips external CSS (handlers do not need it) and
   // settles on the act profile (beacons do not block dispatch).
+  const storageHash = opts.storage
+    ? hashJson({ local: opts.storage.local, session: opts.storage.session, indexedDB: opts.storage.indexedDB ?? { databases: [] } })
+    : null;
+  const settingsHash = opts.settings ? hashJson(opts.settings) : null;
+  const checkpointHtmlHash = hashString(session.html);
+  const heldPage: HeldLivePage | null = acquireLivePage(keeperKey, {
+    sessionId, url: session.url, version: session.version ?? 0,
+    htmlHash: checkpointHtmlHash, storageHash, settingsHash,
+  });
+  const execution: ExecutionPath = heldPage ? 'keeper-live' : 'rebuilt';
   const rebuildStart = Date.now();
   const fingerprintStart = Date.now();
+  const needPrints = actions.some(a => a.elementId !== undefined);
+  const cachedPrints = heldPage && heldPage.printsHtmlHash === checkpointHtmlHash
+    ? heldPage.prints as TargetFingerprint[] : null;
   const [dom, prints] = await Promise.all([
-    buildDOM(session.html, session.url, {
-      externalResources: 'full',
-      externalCss: false,
-      settleProfile: 'act',
-      cookies: session.cookies,
-      storage: opts.storage,
-      settings: opts.settings,
-    }),
-    actions.some(a => a.elementId !== undefined)
-      ? checkpointFingerprints(session) : Promise.resolve([] as TargetFingerprint[]),
+    heldPage
+      ? Promise.resolve(heldPage.dom)
+      : buildDOM(session.html, session.url, {
+          externalResources: 'full',
+          externalCss: false,
+          settleProfile: 'act',
+          cookies: session.cookies,
+          storage: opts.storage,
+          settings: opts.settings,
+        }),
+    needPrints
+      ? (cachedPrints ? Promise.resolve(cachedPrints) : checkpointFingerprints(session))
+      : Promise.resolve([] as TargetFingerprint[]),
   ]);
-  const rebuildMs = Date.now() - rebuildStart;
-  const fingerprintMs = Math.min(rebuildMs, Date.now() - fingerprintStart);
+  if (heldPage && needPrints && !cachedPrints) {
+    heldPage.prints = prints;
+    heldPage.printsHtmlHash = checkpointHtmlHash;
+  }
+  const rebuildMs = heldPage ? 0 : Date.now() - rebuildStart;
+  const fingerprintMs = Date.now() - fingerprintStart;
+  const networkStart = dom.networkRequests.length;
   const { window, document, vitality } = dom;
   // If the checkpoint map showed an open dropdown, make sure it is
   // open again in this rebuilt page before resolving elementIds.
@@ -1473,7 +1519,7 @@ export async function performActSequence(
     await reopenCheckpointDropdown(window, document, session.html);
   }
   const resolve = makeTargetResolver(window, document, session, prints);
-  const jsErrors = vitality.getErrors();
+  const jsErrors = vitality.getErrors().slice(heldPage?.jsErrorsReported ?? 0);
   const metas: ActMeta[] = [];
   const harvests: StorageHarvest[] = [];
   const collectHarvest = async () => {
@@ -1524,7 +1570,7 @@ export async function performActSequence(
     const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: _domDelta, ...rest } = result;
     const popups = [...allPopups(), ...(resultPopups ?? [])];
     const live = [...allLive(), ...(resultLive ?? [])];
-    const network = dom.networkRequests.slice(0, 50);
+    const network = dom.networkRequests.slice(networkStart, networkStart + 50);
     const uploadMeta = [...metas].reverse().find(m => m.uploadOutcome);
     const formMeta = metas.find(m => m.formSubmission);
     let uploadOutcome = uploadMeta?.uploadOutcome;
@@ -1589,10 +1635,12 @@ export async function performActSequence(
     const outcomeWarn = outcomes.map(outcomeWarning).find(Boolean);
     const totalMs = Date.now() - actStart;
     const actTimings: ActTimings = {
+      execution,
+      keeperHit: execution === 'keeper-live',
       loadMs,
       rebuildMs,
-      rebuildParseMs: dom.timings.parseMs,
-      rebuildJsWaitMs: dom.timings.jsWaitMs,
+      rebuildParseMs: heldPage ? 0 : dom.timings.parseMs,
+      rebuildJsWaitMs: heldPage ? 0 : dom.timings.jsWaitMs,
       fingerprintMs,
       dispatchMs: Math.max(0, postStart - dispatchStart),
       postPerceiveMs,
@@ -1613,6 +1661,7 @@ export async function performActSequence(
         ...(single || outcomes.length <= 1 ? {} : { outcomes }),
         ...(actWarning ? { warning: actWarning } : {}),
         actTimings,
+        execution,
         contentTrust: 'untrusted-page-content',
         ...(popups.length ? { popups } : {}),
         ...(live.length ? { liveConnections: live } : {}),
@@ -1647,10 +1696,75 @@ export async function performActSequence(
     });
   };
 
+  // Keeper retention: the checkpoint perceiveResult just saved is
+  // the source of truth; the live page is retained beside it so a
+  // repeat act can dispatch without re-executing page scripts.
+  // Retention refusal (caps) closes the window, never the act.
+  const retainAfterCheckpoint = (mutatedHtml: string, outcome: ActOutcome): void => {
+    const stateVersion = typeof outcome.payload.stateVersion === 'number'
+      ? outcome.payload.stateVersion : (session.version ?? 0);
+    const lastHarvest = harvests[harvests.length - 1];
+    // Bound cumulative capture arrays across keeper hits.
+    if (dom.networkRequests.length > 200) {
+      dom.networkRequests.splice(0, dom.networkRequests.length - 200);
+    }
+    if (dom.popups.length > 50) dom.popups.splice(0, dom.popups.length - 50);
+    if (dom.fileChoosers.length > 20) {
+      dom.fileChoosers.splice(0, dom.fileChoosers.length - 20);
+    }
+    const kept = retainLivePage({
+      key: keeperKey,
+      sessionId,
+      url: session.url,
+      version: stateVersion,
+      htmlHash: hashString(mutatedHtml),
+      storageHash: opts.storage
+        ? hashJson({
+            local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {},
+            indexedDB: lastHarvest?.indexedDB ?? { databases: [] },
+          })
+        : null,
+      settingsHash,
+      dom,
+      prints: heldPage?.printsHtmlHash === hashString(mutatedHtml)
+        ? heldPage.prints : undefined,
+      printsHtmlHash: heldPage?.printsHtmlHash === hashString(mutatedHtml)
+        ? heldPage.printsHtmlHash : undefined,
+      jsErrorsReported: vitality.getErrors().length,
+      bytes: Buffer.byteLength(mutatedHtml),
+    });
+    if (!kept) {
+      invalidateLivePage(keeperKey);
+      try { window.happyDOM.close(); } catch { /* already gone */ }
+    }
+  };
+  // Discard the live page: navigation, a real form submission, or
+  // an act error means the document no longer matches the
+  // checkpoint, and dispatching on it again would be stale.
+  const discardLivePage = (): void => {
+    invalidateLivePage(keeperKey);
+    try { window.happyDOM.close(); } catch { /* already gone */ }
+  };
+  const perceiveAndRetain = async (
+    mutatedHtml: string,
+    input: Parameters<typeof perceive>[0],
+    extraPayload: Record<string, unknown> = {},
+    finalMeta: Partial<ActMeta> = {},
+  ): Promise<ActOutcome> => {
+    try {
+      const outcome = await perceiveResult(input, extraPayload, finalMeta);
+      retainAfterCheckpoint(mutatedHtml, outcome);
+      return outcome;
+    } catch (err) {
+      discardLivePage();
+      throw err;
+    }
+  };
+
   const navigateTo = async (targetUrl: string): Promise<ActOutcome> => {
     await collectHarvest();
     const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
-    window.happyDOM.close();
+    discardLivePage();
     const targetStorage = opts.storage
       ? (opts.storageForUrl?.(targetUrl) ??
         (originOf(targetUrl) === originOf(session.url)
@@ -1678,8 +1792,7 @@ export async function performActSequence(
       const mutatedHtml = serializeDocument(document, session.html);
       const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
       const lastHarvest = harvests[harvests.length - 1];
-      window.happyDOM.close();
-      return perceiveResult({
+      return perceiveAndRetain(mutatedHtml, {
         html: mutatedHtml, htmlIsCheckpoint: true, url: session.url, sessionId, cookies: jar,
         expectedVersion, settings: opts.settings,
         storage: opts.storage
@@ -1701,8 +1814,7 @@ export async function performActSequence(
       const mutatedHtml = serializeDocument(document, session.html);
       const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
       const lastHarvest = harvests[harvests.length - 1];
-      window.happyDOM.close();
-      return perceiveResult({
+      return perceiveAndRetain(mutatedHtml, {
         html: mutatedHtml, htmlIsCheckpoint: true, url: session.url, sessionId, cookies: jar,
         expectedVersion, settings: opts.settings,
         storage: opts.storage
@@ -1721,7 +1833,7 @@ export async function performActSequence(
     const encoded = encodeFormSubmission(plan);
     await collectHarvest();
     const jar = harvestDocumentCookies(sanitizeJar(session.cookies), document.cookie, session.url);
-    window.happyDOM.close();
+    discardLivePage();
     let fetched;
     try {
       fetched = await fetchFormSubmission(
@@ -1807,7 +1919,7 @@ export async function performActSequence(
       if (applied.navigationUrl) actionMeta.outcomeNavigationUrl = applied.navigationUrl;
     }
     if (applied.notFound) {
-      window.happyDOM.close();
+      discardLivePage();
       return finish({
         status: 404,
         payload: {
@@ -1822,7 +1934,7 @@ export async function performActSequence(
     }
     if (applied.uploadOutcome && applied.uploadOutcome.status === 'failed') {
       actionMeta.uploadOutcome = applied.uploadOutcome;
-      window.happyDOM.close();
+      discardLivePage();
       return finish({
         status: 422,
         payload: {
@@ -1835,7 +1947,7 @@ export async function performActSequence(
       });
     }
     if (applied.error) {
-      window.happyDOM.close();
+      discardLivePage();
       return finish({
         status: 400,
         payload: {
@@ -1867,9 +1979,8 @@ export async function performActSequence(
   const lastHarvest = harvests[harvests.length - 1];
   const scrollState = (window.scrollX || window.scrollY)
     ? { x: window.scrollX || 0, y: window.scrollY || 0 } : undefined;
-  window.happyDOM.close();
 
-  const outcome = await perceiveResult({
+  const outcome = await perceiveAndRetain(mutatedHtml, {
     html: mutatedHtml, htmlIsCheckpoint: true,
     url: session.url,
     sessionId,

@@ -530,6 +530,7 @@ export async function tabAct(
     files: await resolveVaultFiles(profile, tab, [action]),
     fileSelections: tab.fileSelections,
     pendingChooser: tab.pendingChooser ?? undefined,
+    keeperKey: `profile:${profile.profileId}:tab:${tab.tabId}`,
   });
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
 
@@ -648,6 +649,7 @@ export async function tabActSequence(
       storageForUrl: (url) => partitionFor(profile, url),
       files: await resolveVaultFiles(profile, tab, actions),
       fileSelections: tab.fileSelections,
+      keeperKey: `profile:${profile.profileId}:tab:${tab.tabId}`,
     },
   );
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
