@@ -18,7 +18,7 @@ import { perceiveCore } from '../lib/hollow/pipeline';
 import { performAct, type ActTimings } from '../lib/hollow/act';
 import {
   retainLivePage, acquireLivePage, invalidateLivePage, liveKeeperStats,
-  hashString,
+  hashString, hashJson,
 } from '../lib/hollow/live-keeper';
 
 let passed = 0;
@@ -186,6 +186,11 @@ async function main() {
   check('H serialized count reached 3',
     String(h2.payload.gdgMap).includes('count=3'),
     String(h2.payload.gdgMap).slice(0, 400));
+
+  // I. Storage/settings hashes are key-order canonical.
+  check('I hashJson key order canonical',
+    hashJson({ local: { b: '2', a: '1' }, session: {} }) ===
+    hashJson({ session: {}, local: { a: '1', b: '2' } }));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

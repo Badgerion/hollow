@@ -95,7 +95,21 @@ export function hashString(value: string): string {
 }
 
 export function hashJson(value: unknown): string {
-  return hashString(JSON.stringify(value ?? null));
+  // Canonical key order: storage harvested from a page and the
+  // same partition read back from the profile must hash equal
+  // regardless of insertion order, or every keeper hit misses.
+  const canonical = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(canonical);
+    if (v && typeof v === 'object') {
+      return Object.fromEntries(
+        Object.entries(v as Record<string, unknown>)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, val]) => [k, canonical(val)]),
+      );
+    }
+    return v;
+  };
+  return hashString(JSON.stringify(canonical(value ?? null)));
 }
 
 const g = global as typeof globalThis & {
