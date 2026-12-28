@@ -678,9 +678,11 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       // Defer a tick: some loaders append the element, then set src.
       moduleRuntime.trackPromise(new Promise<void>(resolve => {
         setTimeout(() => {
+          const src = script.getAttribute('data-hollow-src') ??
+            script.getAttribute('src');
           void moduleRuntime.runEntry({
-            src: script.getAttribute('src'),
-            inlineCode: script.getAttribute('src') ? undefined : (script.textContent ?? ''),
+            src,
+            inlineCode: src ? undefined : (script.textContent ?? ''),
             integrity: script.getAttribute('integrity'),
           }).then(resolve, resolve);
         }, 0);
@@ -709,6 +711,16 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         if (!kind || !script.setAttribute) continue;
         script.setAttribute('data-hollow-module', kind);
         script.setAttribute('type', 'text/hollow-inert');
+        // Move src aside: the DOM runtime may still try to load a
+        // connected script element even with an inert type, which
+        // would execute the module a second time through its own
+        // compiler.
+        const src = script.getAttribute?.('src');
+        if (src) {
+          script.setAttribute('data-hollow-src', src);
+          (script as { removeAttribute?: (n: string) => void })
+            .removeAttribute?.('src');
+        }
         scheduleScript(script as never);
       }
     });

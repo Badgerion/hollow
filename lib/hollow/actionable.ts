@@ -191,5 +191,10 @@ export function fieldLabel(el: Element): string | undefined {
     if (siblingText && siblingText.length <= 80) return withQuestion(siblingText);
   }
 
-  return precedingText(el);
+  // Preceding-text guessing is for form fields only. On links and
+  // buttons it just echoes the previous item's text as noise.
+  const tag = el.tagName.toLowerCase();
+  const isField = tag === 'input' || tag === 'select' || tag === 'textarea' ||
+    el.getAttribute('contenteditable') !== null;
+  return isField ? precedingText(el) : undefined;
 }
