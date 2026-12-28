@@ -264,6 +264,8 @@ whether the action worked. Branch on `outcome.committed`:
   "action": "click",
   "elementId": 26,
   "target": "Add to cart",
+  "evidenceGrade": "none",
+  "evidenceReasons": ["no observable change"],
   "evidence": { "textChanged": false, "statusChanged": false,
                 "sameOriginMutations": 0, "requestsDuringAct": 4 },
   "warning": "No observable change after this act..."
@@ -271,18 +273,26 @@ whether the action worked. Branch on `outcome.committed`:
 ```
 
 Statuses: `committed` (intended change verified: field value,
-checked state, selected option, observable page delta, same-origin
+checked state, selected option, corroborated page delta, same-origin
 mutating request, popup, or download), `no-change` (nothing
 observable changed, do not assume it took effect), `navigated`
 (landed at the expected destination), `mismatch` (landed somewhere
-materially different from the clicked href, or a field holds a
-different value than intended), and `unknown` (evidence
-inconclusive, for example hover). Link clicks report `expectedHref`
-against `actualUrl` with ordinary redirects tolerated. Autocomplete
-option clicks report the combobox value before and after, so a pick
-that never commits is visible instead of silent. Sequences return
-per-action `outcomes` plus the final `outcome`, and a top-level
-`warning` appears whenever an outcome is `no-change` or `mismatch`.
+materially different from the clicked href, landed on a challenge
+wall or error page, or a field holds a different value than
+intended), and `unknown` (evidence inconclusive, for example hover
+or a text-only page change). Every outcome carries `evidenceGrade`
+(`strong`, `moderate`, `weak`, `none`) with `evidenceReasons`:
+read-back and status-plus-mutation evidence is strong, a single
+corroborating signal is moderate, and page text changing alone is
+weak and reports `unknown`, never `committed`, because timers and
+injected widgets change text on their own. Rotating volatile text
+(numbers, times, counters) is not evidence at all. Link clicks
+report `expectedHref` against `actualUrl` with ordinary redirects
+tolerated. Autocomplete option clicks report the combobox value
+before and after, so a pick that never commits is visible instead
+of silent. Sequences return per-action `outcomes` plus the final
+`outcome`, and a top-level `warning` appears whenever an outcome is
+`no-change`, `mismatch`, or `unknown` with a warning.
 
 Every act also carries `actTimings`: load, page rebuild (parse and
 JS settle), checkpoint fingerprinting, dispatch and settle, and
@@ -316,7 +326,13 @@ Google serves a JS wall and DuckDuckGo serves a bot challenge to
 datacenter fetches, so Brave is the engine that works serverlessly.
 Bot-challenge and JS-wall pages are detected on every perceive: the
 response carries a `challenge` flag and confidence is capped low
-instead of scoring the challenge page as content.
+instead of scoring the challenge page as content. Error state pages
+(unavailable, closed, not found, access denied) carry an
+`errorState` flag (`kind`, `reason`, `message`) with confidence
+capped at 0.4, so an unavailable form never scores like a loaded
+one. Detection requires the error to be the primary content of a
+short, link-poor page, so articles and docs that merely mention
+errors are not flagged.
 
 ```json
 GET /api/search?q=best+coffee+victoria+bc
