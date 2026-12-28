@@ -70,6 +70,8 @@ export interface PageSnapshot {
   statusLabels: string[];
   /** Values of combobox/autocomplete inputs, for option-pick checks. */
   comboboxValues: string[];
+  /** Selected-value chips (multi-select widgets clear the input). */
+  chipLabels: string[];
   target?: TargetSnapshot;
   networkCount: number;
 }
@@ -191,6 +193,7 @@ export function snapshotPage(
   let elementCount = 0;
   let optionCount = 0;
   const comboboxValues: string[] = [];
+  const chipLabels: string[] = [];
   try {
     elementCount = document.querySelectorAll('*').length;
     optionCount = document.querySelectorAll(
@@ -202,6 +205,13 @@ export function snapshotPage(
     );
     for (const el of Array.from(combos).slice(0, 6)) {
       comboboxValues.push(clip(String((el as El).value ?? ''), MAX_VALUE));
+    }
+    const chips = document.querySelectorAll(
+      '[class*="multi-value" i], [class*="chip" i], [class*="token" i], [class*="pill" i]',
+    );
+    for (const el of Array.from(chips).slice(0, 12)) {
+      const label = clip(el.textContent ?? '', 60);
+      if (label && !chipLabels.includes(label)) chipLabels.push(label);
     }
   } catch { /* counts are best effort */ }
   return {
@@ -215,6 +225,7 @@ export function snapshotPage(
     scrollY: window.scrollY || 0,
     statusLabels: statusLabelsOf(document),
     comboboxValues,
+    chipLabels,
     target: target ? snapshotTarget(target as El, pageUrl) : undefined,
     networkCount,
   };
@@ -528,6 +539,15 @@ export function evaluateOutcome(
         optionText, comboboxValuesBefore: valuesBefore,
         comboboxValuesAfter: valuesAfter, ...delta, ...net,
       };
+      const chipPicked = (after.chipLabels ?? []).some(c =>
+        c.toLowerCase() === optionText.toLowerCase()) &&
+        !(before.chipLabels ?? []).some(c =>
+          c.toLowerCase() === optionText.toLowerCase());
+      if (chipPicked) {
+        return report(action, before, 'committed',
+          { ...evidence, chipLabelsAfter: after.chipLabels,
+            note: 'Multi-select chip carries the picked option; input cleared by the widget.' });
+      }
       if (picked) return report(action, before, 'committed', evidence);
       if (changed && valuesAfter.some(Boolean)) {
         return report(action, before, 'committed',
