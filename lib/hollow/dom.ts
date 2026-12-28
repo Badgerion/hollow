@@ -1034,12 +1034,16 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
           `blockingNet=${blockingNetwork} quiet=${quietMs} happyDone=${happyDone} cap=${JS_EXECUTION_TIMEOUT}`);
       }
       const sinceWorkMs = workSeen ? now - lastWorkEndAt : Number.POSITIVE_INFINITY;
-      // Act rebuild: once the DOM is actionable-rich and quiet,
-      // handlers the agent can target are registered. Pending
-      // background modules, beacons, and long-poll GETs must not
-      // hold dispatch hostage to the cap. Sparse shells still
-      // wait for boot work below.
+      // Act rebuild: once the DOM is actionable-rich and quiet
+      // and no code is still loading, handlers the agent can
+      // target are registered. Pending beacons and long-poll
+      // GETs must not hold dispatch hostage to the cap, but
+      // module/classic scripts still in flight may be the very
+      // code that registers the target handler: dispatching
+      // before they land clicks a dead element. Sparse shells
+      // still wait for boot work below.
       if (actProfile && count >= SSR_RICH_ACTIONABLE &&
+          !modulePending && !classicPending &&
           elapsed >= MIN_SETTLE_MS && quietMs >= QUIET_MS) {
         resolve();
         return;
