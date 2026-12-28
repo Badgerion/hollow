@@ -894,6 +894,17 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       await classicRuntime.runStatic(part, element);
     }
     await classicRuntime.runDeferred();
+    // Async classic scripts block the load event in browsers.
+    // Closing before they land fires DOMContentLoaded/load ahead
+    // of the bundle that registers handlers for them, and the
+    // widget never initializes. Hold the close until pending
+    // classic work settles, bounded so a hung bundle cannot
+    // stall the pipeline.
+    const asyncDeadline = Date.now() +
+      (options.settleProfile === 'act' ? 8_000 : 3_000);
+    while (pendingClassicScripts.size > 0 && Date.now() < asyncDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
     window.document.close();
   } else {
     window.document.write(html);
