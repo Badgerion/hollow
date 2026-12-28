@@ -1630,6 +1630,8 @@ async function performActSequenceInner(
         fileChooserOpened: !!m.fileChooser,
         chooserResolved: m.chooserResolved,
         chooserCancelled: !!m.chooserCancelled,
+        destinationChallenge: result.challenge,
+        destinationErrorState: result.errorState,
         network: dom.networkRequests.slice(m.outcomeSnapshots.before.networkCount),
       });
       m.outcome = report;
@@ -1931,7 +1933,8 @@ async function performActSequenceInner(
         payload: {
           error: `Element ID ${action.elementId} not found`,
           outcome: { status: 'no-change', committed: false, action: action.type,
-            elementId: action.elementId, evidence: {},
+            elementId: action.elementId, evidenceGrade: 'none',
+            evidenceReasons: ['element ID did not resolve'], evidence: {},
             warning: 'Element ID did not resolve; nothing was acted on.' },
           ...(single ? {} : { sequence: { executed, total: actions.length, failedAt: executed } }),
         },

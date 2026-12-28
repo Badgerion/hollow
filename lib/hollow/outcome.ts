@@ -14,7 +14,20 @@
  *   navigated   the page moved to the expected destination
  *   mismatch    the page moved, or a field holds something other
  *               than what was intended
- *   unknown     evidence is inconclusive (hover, opaque widgets)
+ *   unknown     evidence is inconclusive (hover, opaque widgets,
+ *               or a page-text change with no corroboration)
+ *
+ * Evidence is graded, and the grade gates the status:
+ *   strong      read back directly (field value, checked state,
+ *               selected option, form status code, URL relation,
+ *               status-label delta plus a same-origin mutation)
+ *   moderate    one corroborating signal (status-label delta alone,
+ *               same-origin mutation alone, aria-expanded flip)
+ *   weak        page text changed and nothing else corroborates;
+ *               timers, carousels, and injected widgets do this on
+ *               their own, so weak evidence alone is unknown,
+ *               never committed
+ *   none        nothing observable changed
  *
  * Evidence stays compact: short labels, truncated values, counts,
  * and at most a handful of same-origin requests. Password values
@@ -28,6 +41,8 @@ import type { ActAction, NetworkRequestRecord } from './types';
 export type OutcomeStatus =
   | 'committed' | 'no-change' | 'navigated' | 'mismatch' | 'unknown';
 
+export type EvidenceGrade = 'strong' | 'moderate' | 'weak' | 'none';
+
 export interface ActOutcomeReport {
   status: OutcomeStatus;
   /** True only when the intended change was verified. */
@@ -36,6 +51,10 @@ export interface ActOutcomeReport {
   elementId?: number;
   /** Short label of the resolved target, so a misrouted click is visible. */
   target?: string;
+  /** Strength of the evidence behind the status. Weak never commits. */
+  evidenceGrade: EvidenceGrade;
+  /** Which signals produced the grade, in plain words. */
+  evidenceReasons: string[];
   evidence: Record<string, unknown>;
   warning?: string;
 }
@@ -61,6 +80,9 @@ export interface PageSnapshot {
   url: string;
   title: string;
   textHash: number;
+  /** Hash with volatile tokens (numbers, times, dates) stripped, so
+   * a ticking timer or rotating counter does not read as change. */
+  stableTextHash?: number;
   textLength: number;
   elementCount: number;
   optionCount: number;
@@ -91,6 +113,17 @@ function hashText(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+/** Remove tokens that rotate on their own: numbers, times, dates,
+ * prices, percentages. What remains is the page's stable wording. */
+export function stableText(s: string): string {
+  return s
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\b/gi, '#time')
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '#date')
+    .replace(/[$€£¥]?\s?\d[\d,]*(?:\.\d+)?%?/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 type El = HTMLElement & {
@@ -218,6 +251,7 @@ export function snapshotPage(
     url: pageUrl,
     title: clip(document.title ?? '', 80),
     textHash: hashText(normalized),
+    stableTextHash: hashText(stableText(normalized)),
     textLength: normalized.length,
     elementCount,
     optionCount,
@@ -243,6 +277,10 @@ export interface OutcomeExtras {
   fileChooserOpened?: boolean;
   chooserResolved?: boolean;
   chooserCancelled?: boolean;
+  /** Destination page was a bot challenge / JS wall, not content. */
+  destinationChallenge?: { provider?: string; reason?: string };
+  /** Destination page was an error state, not the requested content. */
+  destinationErrorState?: { kind?: string; reason?: string; message?: string };
   /** Requests recorded during the act (after the before snapshot). */
   network?: NetworkRequestRecord[];
 }
@@ -284,8 +322,17 @@ function pageDelta(before: PageSnapshot, after: PageSnapshot) {
   const statusAfter = new Set(after.statusLabels);
   const statusAdded = after.statusLabels.filter(l => !statusBefore.has(l));
   const statusRemoved = before.statusLabels.filter(l => !statusAfter.has(l));
+  const textChanged = before.textHash !== after.textHash;
+  const stableTextChanged =
+    (before.stableTextHash ?? before.textHash) !==
+    (after.stableTextHash ?? after.textHash);
   return {
-    textChanged: before.textHash !== after.textHash,
+    textChanged,
+    stableTextChanged,
+    // Only volatile tokens moved (timer, counter, carousel price):
+    // the page wording is identical once numbers are stripped.
+    volatileTextOnly: textChanged && !stableTextChanged,
+    textDeltaChars: after.textLength - before.textLength,
     textLengthBefore: before.textLength,
     textLengthAfter: after.textLength,
     elementCountBefore: before.elementCount,
@@ -332,6 +379,7 @@ export function urlRelation(expected: string, actual: string):
 function report(
   action: ActAction, before: PageSnapshot,
   status: OutcomeStatus, evidence: Record<string, unknown>, warning?: string,
+  grade: EvidenceGrade = 'strong', reasons: string[] = [],
 ): ActOutcomeReport {
   return {
     status,
@@ -339,10 +387,56 @@ function report(
     action: action.type,
     ...(action.elementId !== undefined ? { elementId: action.elementId } : {}),
     ...(before.target?.label ? { target: before.target.label } : {}),
+    evidenceGrade: grade,
+    evidenceReasons: reasons,
     evidence,
     ...(warning ? { warning } : {}),
   };
 }
+
+type Delta = ReturnType<typeof pageDelta>;
+type Net = ReturnType<typeof networkEvidence>;
+
+/**
+ * Grade a generic page-delta claim. Status-label delta and a
+ * same-origin mutation corroborate each other (strong); either one
+ * alone is moderate; page text alone is weak and must not commit,
+ * because timers, carousels, and injected widgets change text
+ * without the act doing anything.
+ */
+function gradeDelta(
+  delta: Delta, net: Net, extra: { expandedChanged?: boolean } = {},
+): { grade: EvidenceGrade; reasons: string[] } {
+  const reasons: string[] = [];
+  if (delta.statusChanged) reasons.push('status label changed');
+  if (net.sameOriginMutations > 0) {
+    reasons.push(`${net.sameOriginMutations} same-origin mutating request(s)`);
+  }
+  if (extra.expandedChanged) reasons.push('aria-expanded flipped');
+  if (delta.statusChanged && net.sameOriginMutations > 0) {
+    return { grade: 'strong', reasons };
+  }
+  if (reasons.length > 0) return { grade: 'moderate', reasons };
+  if (delta.stableTextChanged) {
+    return {
+      grade: 'weak',
+      reasons: [`page text changed (${delta.textDeltaChars >= 0 ? '+' : ''}${delta.textDeltaChars} chars) with no status, mutation, or read-back corroboration`],
+    };
+  }
+  if (delta.volatileTextOnly) {
+    return {
+      grade: 'none',
+      reasons: ['only volatile text tokens changed (numbers, times, counters); stable page wording identical'],
+    };
+  }
+  return { grade: 'none', reasons: ['no observable change'] };
+}
+
+const WEAK_WARNING =
+  'Only page text changed, with no status-label, same-origin mutation, ' +
+  'or read-back corroboration. That is weak evidence: timers and ' +
+  'injected widgets do the same. Verify from the map before assuming ' +
+  'the act took effect.';
 
 const NO_CHANGE_WARNING =
   'No observable change after this act: the page may have swallowed it. ' +
@@ -363,12 +457,32 @@ export function evaluateOutcome(
   const delta = pageDelta(before, after);
   const observableChange =
     delta.statusChanged || net.sameOriginMutations > 0 ||
-    delta.textChanged ||
-    // Element-count drift alone proves nothing: pages inject
-    // analytics and widget nodes during any act window.
-    (delta.textChanged && Math.abs(delta.elementCountAfter - delta.elementCountBefore) >= 2) ||
+    delta.stableTextChanged ||
     (extras.popupCount ?? 0) > 0 || !!extras.downloadUrl ||
     !!extras.fileChooserOpened;
+
+  // Landing on a challenge wall or error page is a mismatch even
+  // when the URL matches the href: the agent did not reach the
+  // content the link promised. Only when the act actually moved
+  // pages, so acting on a page that was already an error state
+  // does not blame the act for it.
+  const landedUrl = extras.finalUrl ?? after.url;
+  const movedPages = landedUrl !== before.url;
+  if (movedPages &&
+      (action.type === 'click' || action.type === 'navigate' || action.type === 'submit') &&
+      (extras.destinationChallenge || extras.destinationErrorState)) {
+    const wall = extras.destinationChallenge
+      ? { destinationChallenge: extras.destinationChallenge }
+      : { destinationErrorState: extras.destinationErrorState };
+    const what = extras.destinationChallenge
+      ? 'a bot challenge / JS wall'
+      : `an error state page (${extras.destinationErrorState?.kind ?? 'error'})`;
+    return report(action, before, 'mismatch',
+      { actualUrl: landedUrl, ...wall, ...delta },
+      `Act landed on ${what}, not the requested content. ` +
+      'The URL may match the href, but the destination did not serve the page.',
+      'strong', [`destination detected as ${what}`]);
+  }
 
   // Uploads carry their own verified outcome; mirror it here so an
   // agent reading only `outcome` still gets the truth.
@@ -378,19 +492,24 @@ export function evaluateOutcome(
     if (extras.uploadStatus === 'failed') {
       return report(action, before, 'mismatch',
         { uploadStatus: extras.uploadStatus, ...(fileCountAfter !== undefined ? { fileCountAfter } : {}) },
-        'Upload failed; see uploadOutcome for the structured reason.');
+        'Upload failed; see uploadOutcome for the structured reason.',
+        'strong', ['upload outcome verified as failed']);
     }
     if (extras.uploadStatus) {
       return report(action, before, 'committed',
-        { uploadStatus: extras.uploadStatus, ...(fileCountAfter !== undefined ? { fileCountAfter } : {}), ...net });
+        { uploadStatus: extras.uploadStatus, ...(fileCountAfter !== undefined ? { fileCountAfter } : {}), ...net },
+        undefined, 'strong', ['upload outcome verified']);
     }
     return report(action, before, 'unknown', { ...net },
-      'Upload outcome was not reported; check uploadOutcome and the map.');
+      'Upload outcome was not reported; check uploadOutcome and the map.',
+      'weak', ['no upload outcome reported']);
   }
   if (action.type === 'chooser-cancel') {
     return report(action, before,
       extras.chooserCancelled ? 'committed' : 'unknown',
-      { chooserCancelled: !!extras.chooserCancelled });
+      { chooserCancelled: !!extras.chooserCancelled },
+      undefined, extras.chooserCancelled ? 'strong' : 'weak',
+      [extras.chooserCancelled ? 'chooser cancel event fired' : 'no chooser cancel confirmation']);
   }
 
   if (action.type === 'navigate') {
@@ -400,10 +519,12 @@ export function evaluateOutcome(
     if (rel === 'mismatch') {
       return report(action, before, 'mismatch',
         { expectedUrl: expected, actualUrl: actual },
-        `Navigation landed somewhere materially different from the requested URL.`);
+        `Navigation landed somewhere materially different from the requested URL.`,
+        'strong', ['actual URL diverges materially from requested URL']);
     }
     return report(action, before, 'navigated',
-      { expectedUrl: expected, actualUrl: actual, ...(rel === 'redirect' ? { redirected: true } : {}) });
+      { expectedUrl: expected, actualUrl: actual, ...(rel === 'redirect' ? { redirected: true } : {}) },
+      undefined, 'strong', ['actual URL matches requested URL']);
   }
 
   if (action.type === 'fill' || action.type === 'select') {
@@ -412,17 +533,20 @@ export function evaluateOutcome(
     if (!t) {
       return report(action, before, 'unknown',
         { intended: clip(intended, MAX_VALUE) },
-        'Target field was not present after the act; value could not be read back.');
+        'Target field was not present after the act; value could not be read back.',
+        'weak', ['no field read-back available']);
     }
     if (t.tag === 'select') {
       const match = (t.selectedValue ?? '') === intended ||
         (t.selectedText ?? '').toLowerCase() === intended.trim().toLowerCase();
       return match
         ? report(action, before, 'committed',
-            { intended: clip(intended, MAX_VALUE), selectedText: t.selectedText, selectedValue: t.selectedValue })
+            { intended: clip(intended, MAX_VALUE), selectedText: t.selectedText, selectedValue: t.selectedValue },
+            undefined, 'strong', ['selected option read back'])
         : report(action, before, 'mismatch',
             { intended: clip(intended, MAX_VALUE), selectedText: t.selectedText, selectedValue: t.selectedValue },
-            'Select holds a different option than intended.');
+            'Select holds a different option than intended.',
+            'strong', ['selected option read back']);
     }
     const isPassword = t.type === 'password';
     const readBack = t.value ?? '';
@@ -438,25 +562,43 @@ export function evaluateOutcome(
         : {}),
     };
     return match
-      ? report(action, before, 'committed', evidence)
+      ? report(action, before, 'committed', evidence,
+          undefined, 'strong', ['field value read back'])
       : report(action, before, 'mismatch', evidence,
-          'Field value after the act differs from the intended value (the page may have transformed or rejected it).');
+          'Field value after the act differs from the intended value (the page may have transformed or rejected it).',
+          'strong', ['field value read back']);
   }
 
   if (action.type === 'scroll') {
-    const moved = before.scrollX !== after.scrollX || before.scrollY !== after.scrollY ||
-      delta.textChanged;
-    return report(action, before, moved ? 'committed' : 'no-change',
+    const moved = before.scrollX !== after.scrollX || before.scrollY !== after.scrollY;
+    if (moved) {
+      return report(action, before, 'committed',
+        { scrollBefore: { x: before.scrollX, y: before.scrollY },
+          scrollAfter: { x: after.scrollX, y: after.scrollY } },
+        undefined, 'strong', ['scroll position read back']);
+    }
+    if (delta.stableTextChanged) {
+      return report(action, before, 'unknown',
+        { scrollBefore: { x: before.scrollX, y: before.scrollY },
+          scrollAfter: { x: after.scrollX, y: after.scrollY }, ...delta },
+        WEAK_WARNING, 'weak', gradeDelta(delta, net).reasons);
+    }
+    return report(action, before, 'no-change',
       { scrollBefore: { x: before.scrollX, y: before.scrollY },
         scrollAfter: { x: after.scrollX, y: after.scrollY } },
-      moved ? undefined : NO_CHANGE_WARNING);
+      NO_CHANGE_WARNING, 'none', ['scroll position unchanged']);
   }
 
   if (action.type === 'hover') {
-    return observableChange
-      ? report(action, before, 'committed', { ...delta, ...net })
-      : report(action, before, 'unknown', { ...delta, ...net },
-          'Hover produced no observable change; menus it opens may not have rendered.');
+    const g = gradeDelta(delta, net);
+    if (g.grade === 'strong' || g.grade === 'moderate') {
+      return report(action, before, 'committed', { ...delta, ...net },
+        undefined, g.grade, g.reasons);
+    }
+    return report(action, before, 'unknown', { ...delta, ...net },
+      g.grade === 'weak' ? WEAK_WARNING
+        : 'Hover produced no observable change; menus it opens may not have rendered.',
+      g.grade, g.reasons);
   }
 
   // Form submission, native or JS-handled.
@@ -465,20 +607,28 @@ export function evaluateOutcome(
     if (form?.blocked) {
       return report(action, before, 'no-change',
         { formSubmission: form, validationErrors: extras.validationErrorCount ?? 0 },
-        'Submission was blocked by client validation; nothing was sent.');
+        'Submission was blocked by client validation; nothing was sent.',
+        'strong', ['client validation blocked the submission']);
     }
     if (form && form.statusCode !== undefined) {
       const ok = form.statusCode < 400;
       return report(action, before, ok ? 'committed' : 'mismatch',
         { formSubmission: form, actualUrl: extras.finalUrl ?? form.finalUrl,
           ...(extras.validationErrorCount ? { validationErrors: extras.validationErrorCount } : {}) },
-        ok ? undefined : `Form submission returned HTTP ${form.statusCode}.`);
+        ok ? undefined : `Form submission returned HTTP ${form.statusCode}.`,
+        'strong', [`form submission HTTP ${form.statusCode}`]);
     }
-    if (observableChange) {
+    const g = gradeDelta(delta, net);
+    if (g.grade === 'strong' || g.grade === 'moderate') {
       return report(action, before, 'committed',
-        { handledByPage: true, ...delta, ...net });
+        { handledByPage: true, ...delta, ...net }, undefined, g.grade, g.reasons);
     }
-    return report(action, before, 'no-change', { ...delta, ...net }, NO_CHANGE_WARNING);
+    if (g.grade === 'weak') {
+      return report(action, before, 'unknown',
+        { handledByPage: true, ...delta, ...net }, WEAK_WARNING, 'weak', g.reasons);
+    }
+    return report(action, before, 'no-change', { ...delta, ...net },
+      NO_CHANGE_WARNING, 'none', g.reasons);
   }
 
   if (action.type === 'click') {
@@ -495,19 +645,24 @@ export function evaluateOutcome(
       if (rel === 'mismatch') {
         return report(action, before, 'mismatch', evidence,
           'Clicked link landed somewhere materially different from its href ' +
-          '(auth wall, error page, or a misrouted click). Check target and expectedHref against the map.');
+          '(auth wall, error page, or a misrouted click). Check target and expectedHref against the map.',
+          'strong', ['actual URL diverges materially from href']);
       }
-      return report(action, before, 'navigated', evidence);
+      return report(action, before, 'navigated', evidence,
+        undefined, 'strong', ['actual URL matches href']);
     }
     if (extras.downloadUrl) {
-      return report(action, before, 'committed', { downloadUrl: extras.downloadUrl });
+      return report(action, before, 'committed', { downloadUrl: extras.downloadUrl },
+        undefined, 'strong', ['download captured']);
     }
     if ((extras.popupCount ?? 0) > 0) {
       return report(action, before, 'committed',
-        { popupsOpened: extras.popupCount, expectedHref: t?.href });
+        { popupsOpened: extras.popupCount, expectedHref: t?.href },
+        undefined, 'strong', ['popup tab opened']);
     }
     if (extras.fileChooserOpened) {
-      return report(action, before, 'committed', { fileChooserOpened: true });
+      return report(action, before, 'committed', { fileChooserOpened: true },
+        undefined, 'strong', ['file chooser opened']);
     }
     // Checkbox / radio toggle read back.
     if (t && (t.type === 'checkbox' || t.type === 'radio')) {
@@ -516,9 +671,11 @@ export function evaluateOutcome(
       const expectedAfter = t.type === 'radio' ? true : !checkedBefore;
       const evidence = { checkedBefore, checkedAfter };
       return checkedAfter === expectedAfter
-        ? report(action, before, 'committed', evidence)
+        ? report(action, before, 'committed', evidence,
+            undefined, 'strong', ['checked state read back'])
         : report(action, before, 'no-change', evidence,
-            'Toggle state did not change after the click.');
+            'Toggle state did not change after the click.',
+            'strong', ['checked state read back']);
     }
     // Autocomplete option pick: the combobox value must move to the
     // option (or a page transform of it), not stay as typed text.
@@ -546,19 +703,24 @@ export function evaluateOutcome(
       if (chipPicked) {
         return report(action, before, 'committed',
           { ...evidence, chipLabelsAfter: after.chipLabels,
-            note: 'Multi-select chip carries the picked option; input cleared by the widget.' });
+            note: 'Multi-select chip carries the picked option; input cleared by the widget.' },
+          undefined, 'strong', ['selected-value chip read back']);
       }
-      if (picked) return report(action, before, 'committed', evidence);
+      if (picked) return report(action, before, 'committed', evidence,
+        undefined, 'strong', ['combobox value read back']);
       if (changed && valuesAfter.some(Boolean)) {
         return report(action, before, 'committed',
-          { ...evidence, note: 'Combobox value changed to a page-transformed form of the option.' });
+          { ...evidence, note: 'Combobox value changed to a page-transformed form of the option.' },
+          undefined, 'moderate', ['combobox value changed during the pick']);
       }
       if (observableChange) {
         return report(action, before, 'unknown', evidence,
-          'Option click changed the page but no combobox value moved to the option; selection is unverified.');
+          'Option click changed the page but no combobox value moved to the option; selection is unverified.',
+          'weak', gradeDelta(delta, net).reasons);
       }
       return report(action, before, 'no-change', evidence,
-        'Option click did not commit: combobox value is unchanged from the typed text.');
+        'Option click did not commit: combobox value is unchanged from the typed text.',
+        'strong', ['combobox value read back unchanged']);
     }
     // Combobox click that opens its list.
     if (t?.isCombobox) {
@@ -567,35 +729,56 @@ export function evaluateOutcome(
       return opened
         ? report(action, before, 'committed',
             { optionsBefore: before.optionCount, optionsAfter: after.optionCount,
-              expandedAfter: after.target?.expanded })
+              expandedAfter: after.target?.expanded },
+            undefined, 'strong', ['options surfaced after the click'])
         : report(action, before, 'no-change',
             { optionsBefore: before.optionCount, optionsAfter: after.optionCount },
-            'Combobox click did not open any options.');
+            'Combobox click did not open any options.',
+            'strong', ['option count read back unchanged']);
     }
     if (t?.href && t.href.includes('#') &&
         t.href.split('#')[0] === before.url.split('#')[0]) {
-      return report(action, before, observableChange ? 'committed' : 'unknown',
-        { expectedHref: t.href, note: 'Same-page anchor; scroll position is not verified.' });
+      const g = gradeDelta(delta, net);
+      const evidence = { expectedHref: t.href, ...delta, ...net,
+        note: 'Same-page anchor; scroll position is not verified.' };
+      if (g.grade === 'strong' || g.grade === 'moderate') {
+        return report(action, before, 'committed', evidence, undefined, g.grade, g.reasons);
+      }
+      return report(action, before, 'unknown', evidence,
+        g.grade === 'weak' ? WEAK_WARNING : undefined, g.grade, g.reasons);
     }
-    // Generic button / element click: observable delta or silence.
+    // Generic button / element click: graded delta or silence.
+    // Text change alone is weak and reports unknown, never
+    // committed: that is the add-to-cart overclaim from baseline 3.
     const expandedChanged = t?.expanded !== undefined &&
       after.target?.expanded !== undefined && t.expanded !== after.target.expanded;
-    if (observableChange || expandedChanged) {
-      return report(action, before, 'committed',
-        { ...delta, ...net,
-          ...(expandedChanged ? { expandedBefore: t!.expanded, expandedAfter: after.target!.expanded } : {}) });
+    const g = gradeDelta(delta, net, { expandedChanged });
+    const evidence = { ...delta, ...net,
+      ...(expandedChanged ? { expandedBefore: t!.expanded, expandedAfter: after.target!.expanded } : {}) };
+    if (g.grade === 'strong' || g.grade === 'moderate') {
+      return report(action, before, 'committed', evidence, undefined, g.grade, g.reasons);
     }
-    return report(action, before, 'no-change', { ...delta, ...net }, NO_CHANGE_WARNING);
+    if (g.grade === 'weak') {
+      return report(action, before, 'unknown', evidence, WEAK_WARNING, 'weak', g.reasons);
+    }
+    return report(action, before, 'no-change', evidence,
+      NO_CHANGE_WARNING, 'none', g.reasons);
   }
 
-  return report(action, before, observableChange ? 'committed' : 'unknown',
-    { ...delta, ...net });
+  const g = gradeDelta(delta, net);
+  if (g.grade === 'strong' || g.grade === 'moderate') {
+    return report(action, before, 'committed', { ...delta, ...net },
+      undefined, g.grade, g.reasons);
+  }
+  return report(action, before, 'unknown', { ...delta, ...net },
+    g.grade === 'weak' ? WEAK_WARNING : undefined, g.grade, g.reasons);
 }
 
 /** One-line warning for payloads and MCP text, when outcome is bad. */
 export function outcomeWarning(outcome: ActOutcomeReport | undefined): string | undefined {
   if (!outcome) return undefined;
-  if (outcome.status === 'no-change' || outcome.status === 'mismatch') {
+  if (outcome.status === 'no-change' || outcome.status === 'mismatch' ||
+      (outcome.status === 'unknown' && outcome.warning)) {
     return `Act outcome: ${outcome.status}. ${outcome.warning ?? ''}`.trim();
   }
   return undefined;

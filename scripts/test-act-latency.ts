@@ -46,7 +46,7 @@ async function main() {
     <label for="name">Name</label><input id="name" type="text">
     <button id="slow">Save</button>
     <button id="delayed">Delayed save</button>
-    <div id="msg"></div>
+    <div id="msg" role="status"></div>
     <script>
       setInterval(() => { document.title = 'tick ' + Date.now(); }, 300);
       setTimeout(() => {}, 30000);

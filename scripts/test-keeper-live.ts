@@ -39,7 +39,7 @@ const committed = (r: { payload: Record<string, unknown> }) =>
 async function main() {
   // A. JS state survives repeat acts; script runs once.
   const htmlA = `<html><head><title>Counter</title></head><body>
-    <button id="inc">Increment</button><div id="msg">runs=0 count=0</div>
+    <button id="inc">Increment</button><div id="msg" role="status">runs=0 count=0</div>
     <script>
       window.__runs = (window.__runs || 0) + 1;
       let count = 0;
@@ -70,7 +70,7 @@ async function main() {
   // JS-held choice carries across acts on the keeper path.
   const htmlB = `<html><head><title>Seats</title></head><body>
     <button id="seat">Seat A1</button><button id="go">Confirm</button>
-    <div id="msg">chosen none</div>
+    <div id="msg" role="status">chosen none</div>
     <script>
       let chosen = 'none';
       document.getElementById('seat').addEventListener('click', () => {

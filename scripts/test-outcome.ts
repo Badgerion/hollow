@@ -36,6 +36,7 @@ function idFor(map: string, pattern: RegExp): number {
 }
 type Outcome = {
   status: string; committed: boolean; target?: string;
+  evidenceGrade?: string; evidenceReasons?: string[];
   evidence: Record<string, unknown>; warning?: string;
 };
 const outcomeOf = (r: { payload: Record<string, unknown> }): Outcome =>
@@ -71,8 +72,9 @@ async function main() {
 
   const fill = await performAct(a0.sessionId, { type: 'fill', elementId: nameId, value: 'Ada' });
   const fo = outcomeOf(fill);
-  check('A fill committed with readback',
-    fo.status === 'committed' && fo.committed && fo.evidence.valueAfter === 'Ada',
+  check('A fill committed strong with readback',
+    fo.status === 'committed' && fo.committed && fo.evidence.valueAfter === 'Ada' &&
+    fo.evidenceGrade === 'strong',
     JSON.stringify(fo));
 
   const check1 = await performAct(a0.sessionId, { type: 'click', elementId: agreeId });
@@ -99,8 +101,8 @@ async function main() {
 
   const live = await performAct(a0.sessionId, { type: 'click', elementId: liveId });
   const lo = outcomeOf(live);
-  check('A committing button reports committed with status delta',
-    lo.status === 'committed' && lo.committed &&
+  check('A committing button reports committed moderate with status delta',
+    lo.status === 'committed' && lo.committed && lo.evidenceGrade === 'moderate' &&
     JSON.stringify(lo.evidence.statusAdded ?? '').includes('Cart, 1 item'),
     JSON.stringify(lo));
 
@@ -148,7 +150,7 @@ async function main() {
     const cHtml = `<html><body>
       <form id="f"><input name="q" value="x">
       <button type="submit" id="go">Send</button></form>
-      <div id="msg"></div>
+      <div id="msg" role="status"></div>
       <script>
         document.getElementById('f').addEventListener('submit', (e) => {
           e.preventDefault();
@@ -248,10 +250,83 @@ async function main() {
   check('F target id in checkpoint map', buyId > 0, f0.gdgMap.slice(0, 500));
   const buy = await performAct(f0.sessionId, { type: 'click', elementId: buyId });
   const bo = outcomeOf(buy);
-  check('F drifted click still lands on checkpoint target',
-    bo.status === 'committed' && bo.target === 'Add to cart Widget' &&
-    String(buy.payload.gdgMap).includes('cart:1 item'),
+  check('F drifted click lands on checkpoint target, text-only delta grades weak unknown',
+    bo.status === 'unknown' && !bo.committed && bo.evidenceGrade === 'weak' &&
+    bo.target === 'Add to cart Widget' &&
+    String(buy.payload.gdgMap).includes('cart:1 item') &&
+    typeof buy.payload.warning === 'string',
     JSON.stringify(bo));
+
+  // G. Evidence grading (baseline 3 overclaims).
+  console.log('G evidence grading');
+  const btnBefore = snap({
+    url: 'https://shop.example/products/wallet',
+    target: { tag: 'button', type: '', role: '', label: 'Add to cart',
+      isOption: false, isCombobox: false },
+    statusLabels: ['Cart, empty'],
+  });
+  // Text changed only, no status delta, no mutation: unknown weak.
+  const weak = evaluateOutcome({ type: 'click', elementId: 26 }, btnBefore,
+    snap({ url: 'https://shop.example/products/wallet', textHash: 99,
+      stableTextHash: 99, textLength: 140, statusLabels: ['Cart, empty'] }));
+  check('G text-only delta is unknown weak, never committed',
+    weak.status === 'unknown' && !weak.committed &&
+    weak.evidenceGrade === 'weak' && !!weak.warning &&
+    weak.evidence.textDeltaChars === 40,
+    JSON.stringify(weak));
+  // Status delta plus same-origin mutation: committed strong.
+  const strong = evaluateOutcome({ type: 'click', elementId: 26 }, btnBefore,
+    snap({ url: 'https://shop.example/products/wallet', textHash: 99,
+      stableTextHash: 99, statusLabels: ['Cart, contains 1 item'] }),
+    { network: [{ method: 'POST', url: 'https://shop.example/cart', status: 200 }] as never });
+  check('G status delta plus mutation is committed strong',
+    strong.status === 'committed' && strong.evidenceGrade === 'strong',
+    JSON.stringify(strong));
+  // Mutation alone: committed moderate.
+  const moderate = evaluateOutcome({ type: 'click', elementId: 26 }, btnBefore,
+    snap({ url: 'https://shop.example/products/wallet',
+      statusLabels: ['Cart, empty'] }),
+    { network: [{ method: 'POST', url: 'https://shop.example/cart', status: 200 }] as never });
+  check('G mutation alone is committed moderate',
+    moderate.status === 'committed' && moderate.evidenceGrade === 'moderate',
+    JSON.stringify(moderate));
+  // Rotating volatile text only: no-change, grade none.
+  const rotating = evaluateOutcome({ type: 'click', elementId: 26 },
+    snap({ ...btnBefore, textHash: 1, stableTextHash: 7 }),
+    snap({ url: 'https://shop.example/products/wallet', textHash: 2,
+      stableTextHash: 7, statusLabels: ['Cart, empty'] }));
+  check('G rotating volatile text is no-change, not evidence',
+    rotating.status === 'no-change' && rotating.evidenceGrade === 'none' &&
+    rotating.evidence.volatileTextOnly === true,
+    JSON.stringify(rotating));
+  // Link landing on a JS wall: mismatch even though href matches.
+  const wall = evaluateOutcome({ type: 'click', elementId: 23 }, linkBefore,
+    snap({ url: 'https://shop.example/products/wallet' }),
+    { navigationUrl: 'https://shop.example/products/wallet',
+      finalUrl: 'https://shop.example/products/wallet',
+      destinationChallenge: { provider: 'js-wall', reason: 'JS wall page, content not served' } });
+  check('G wall landing is mismatch despite href equality',
+    wall.status === 'mismatch' && !wall.committed &&
+    wall.evidenceGrade === 'strong' &&
+    JSON.stringify(wall.evidence).includes('js-wall'),
+    JSON.stringify(wall));
+  // Link landing on an error state page: mismatch.
+  const errLanding = evaluateOutcome({ type: 'click', elementId: 23 }, linkBefore,
+    snap({ url: 'https://shop.example/products/wallet' }),
+    { navigationUrl: 'https://shop.example/products/wallet',
+      finalUrl: 'https://shop.example/products/wallet',
+      destinationErrorState: { kind: 'unavailable', reason: 'error state page (unavailable), requested content not served' } });
+  check('G error-state landing is mismatch despite href equality',
+    errLanding.status === 'mismatch' && !errLanding.committed,
+    JSON.stringify(errLanding));
+  // Same-page act on a page already in error state is not blamed.
+  const alreadyError = evaluateOutcome({ type: 'click', elementId: 26 }, btnBefore,
+    snap({ url: 'https://shop.example/products/wallet',
+      statusLabels: ['Cart, contains 1 item'] }),
+    { finalUrl: 'https://shop.example/products/wallet',
+      destinationErrorState: { kind: 'unavailable' } });
+  check('G same-page act is not blamed for pre-existing error state',
+    alreadyError.status === 'committed', JSON.stringify(alreadyError));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
