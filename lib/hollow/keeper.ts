@@ -164,6 +164,29 @@ export class SseParser {
 
 export class ConnectionKeeper {
   private held = new Map<string, HeldConnection>();
+  private settleWaiters = new Map<string, (() => void)[]>();
+
+  /**
+   * Resolves when the wire is released (closed, failed, or given
+   * up). Serverless hosts pass this to waitUntil so the instance
+   * stays alive holding the wire instead of freezing at response
+   * end; the hold is still capped by the function maxDuration.
+   */
+  whenSettled(connectionId: string): Promise<void> {
+    if (!this.held.has(connectionId)) return Promise.resolve();
+    return new Promise(resolve => {
+      const list = this.settleWaiters.get(connectionId) ?? [];
+      list.push(resolve);
+      this.settleWaiters.set(connectionId, list);
+    });
+  }
+
+  private release(connectionId: string): void {
+    this.held.delete(connectionId);
+    const list = this.settleWaiters.get(connectionId) ?? [];
+    this.settleWaiters.delete(connectionId);
+    for (const resolve of list) resolve();
+  }
 
   /**
    * Validate a connection URL with the same SSRF rules as http
@@ -289,7 +312,7 @@ export class ConnectionKeeper {
       held.socket = null;
       if (held.closedByAgent) {
         this.setStatus(held, 'closed', `closed ${record.url}`);
-        this.held.delete(record.id);
+        this.release(record.id);
         return;
       }
       this.scheduleReconnect(held, 'connection dropped');
@@ -321,7 +344,7 @@ export class ConnectionKeeper {
         if (block) {
           held.abort = null;
           this.setStatus(held, 'failed', `${block}: ${url}`);
-          this.held.delete(record.id);
+          this.release(record.id);
           return;
         }
         const headers: Record<string, string> = {
@@ -357,7 +380,7 @@ export class ConnectionKeeper {
           // Spec: 204 tells the client to stop reconnecting.
           held.abort = null;
           this.setStatus(held, 'closed', `server closed ${record.url} (204)`);
-          this.held.delete(record.id);
+          this.release(record.id);
           return;
         }
         const contentType = res.headers.get('content-type') ?? '';
@@ -377,7 +400,7 @@ export class ConnectionKeeper {
         held.abort = null;
         if (held.closedByAgent) {
           this.setStatus(held, 'closed', `closed ${record.url}`);
-          this.held.delete(record.id);
+          this.release(record.id);
           return;
         }
         this.scheduleReconnect(held, 'event stream ended');
@@ -387,7 +410,7 @@ export class ConnectionKeeper {
       held.abort = null;
       if (held.closedByAgent || abort.signal.aborted) {
         this.setStatus(held, 'closed', `closed ${record.url}`);
-        this.held.delete(record.id);
+        this.release(record.id);
         return;
       }
       const reason = err instanceof Error ? err.message : 'event stream failed';
@@ -429,7 +452,7 @@ export class ConnectionKeeper {
     if (attempts > held.maxReconnects) {
       this.setStatus(held, 'failed',
         `${reason}; gave up after ${held.maxReconnects} reconnect attempts`);
-      this.held.delete(record.id);
+      this.release(record.id);
       return;
     }
     // Blip, not failure: tab status moves, intent freezes, wire retries.
@@ -466,7 +489,7 @@ export class ConnectionKeeper {
     try { held.abort?.abort(); } catch { /* already gone */ }
     held.record.status = 'closed';
     held.record.updatedAt = Date.now();
-    this.held.delete(connectionId);
+    this.release(connectionId);
     return true;
   }
 }

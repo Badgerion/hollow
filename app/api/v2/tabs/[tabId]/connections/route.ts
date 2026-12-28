@@ -21,6 +21,7 @@ import { saveTab, getTab, getProfile, saveProfile, transitionStatus, type Tab } 
 import { getKeeper, ConnectionKeeper } from '@/lib/hollow/keeper';
 import { cookieHeaderForUrl, captureSetCookies } from '@/lib/hollow/cookies';
 import { requireTab, v2Error } from '@/lib/hollow/v2-http';
+import { waitUntil } from '@vercel/functions';
 import type { LiveConnectionRecord } from '@/lib/hollow/types';
 
 async function persistConnection(tabId: string, record: LiveConnectionRecord, detail: string): Promise<void> {
@@ -119,9 +120,14 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
     // the instance may freeze right after the response, and the
     // registry must not keep claiming the wire was only observed.
     await persistConnection(tab.tabId, held, `connecting to ${held.url}`);
+    // Keep this instance alive holding the wire past the response,
+    // up to maxDuration. Without it the platform freezes the
+    // instance and the wire never progresses. Self-hosted, the
+    // keeper simply holds the wire in process and this is a no-op.
+    try { waitUntil(getKeeper().whenSettled(held.id)); } catch { /* not on a waitUntil host */ }
     return NextResponse.json({
       connection: { ...held, heldByKeeper: true },
-      note: 'Keeper holds the wire in this process. On serverless it dies with the warm instance; re-register to reconnect with resume data.',
+      note: 'Keeper holds the wire in this process. On serverless the hold lasts up to the function maxDuration; re-register to reconnect with resume data.',
     }, { status: 201 });
   } catch (err) {
     return v2Error(err, 'connections');

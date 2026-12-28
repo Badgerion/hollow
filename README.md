@@ -461,9 +461,10 @@ Phase 3 adds the rest of the browser surface:
   `GET` lists the registry with `heldByKeeper`;
   `DELETE .../connections/:connectionId` disconnects and keeps the
   resume record. Honest deployment limit: on serverless hosting the
-  keeper holds wires only while the instance stays warm; the
+  registration holds the instance open with waitUntil, so a wire
+  lives up to the function maxDuration (60s) per registration; the
   registry and resume data persist on the tab, and re-registering
-  reconnects. A long-lived process (self-hosted) holds wires
+  reconnects from lastEventId. A long-lived process (self-hosted) holds wires
   indefinitely. Perceive/act stays serverless; the keeper holds
   wires, not browsers.
 

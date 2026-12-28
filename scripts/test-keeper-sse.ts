@@ -151,7 +151,11 @@ async function main() {
     reg?.status === 'live' && reg?.lastEventId === 'evt-3' && tabAfter?.status === 'live',
     JSON.stringify(reg));
 
+  let settled = false;
+  void keeper.whenSettled('sse-1').then(() => { settled = true; });
   keeper.disconnect('sse-1');
+  await sleep(50);
+  check('whenSettled resolves on disconnect (waitUntil hold)', settled);
   await sleep(200);
   check('disconnect aborts stream and closes record',
     record.status === 'closed' && !keeper.isHeld('sse-1'));
