@@ -663,8 +663,12 @@ async function waitSettle(
         lastChangeAt = now;
       }
       const modulesPending = windowModulesPending(window as object) > 0;
+      // A pending mutation is commit evidence in flight, but only
+      // briefly: beacons and tracking POSTs can hang long after
+      // the real mutation landed. Time-box their veto.
+      const mutationVeto = pendingMutation() && now - start < 1500;
       if (now - start >= minMs && now - lastChangeAt >= 200 &&
-          !pendingMutation() && !modulesPending) return;
+          !mutationVeto && !modulesPending) return;
     }
   } catch { /* ignore */ }
 }
