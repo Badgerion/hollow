@@ -637,7 +637,7 @@ export function capabilityForAction(actionType: string): keyof TabCapabilities |
   switch (actionType) {
     case 'navigate': case 'back': case 'forward': return 'navigate';
     case 'fill': return 'fill';
-    case 'click': case 'select': case 'scroll': case 'hover': return 'submit';
+    case 'click': case 'select': case 'scroll': case 'hover': case 'key': return 'submit';
     case 'download': return 'download';
     case 'set-file': case 'upload': case 'drop-file': case 'chooser-resolve': return 'upload';
     // Cancelling an open chooser completes the click that opened it;

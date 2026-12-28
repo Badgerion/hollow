@@ -21,6 +21,7 @@ import { injectStorage } from './storage';
 import { installIndexedDB, type IndexedDBController } from './indexeddb';
 import { serializeDocument, restoreSerializedState } from './serialize';
 import { ModuleRuntime, inertifyModuleScripts, installModuleInsertionHooks, registerModuleRuntime } from './modules';
+import { ClassicScriptRuntime, splitClassicScripts } from './classic-scripts';
 import { isActionable } from './actionable';
 export { isActionable };
 
@@ -720,6 +721,23 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // import.meta is a syntax error. Intercept module scripts and
   // execute them through hollow's parser-based transform instead.
   const jsEnabled = !options.disableJavaScriptEvaluation;
+  // Classic scripts run through hollow's runtime too: the DOM
+  // runtime evaluates each classic script in an isolated scope,
+  // so top-level var/function globals do not persist across
+  // scripts and handler-registering bundles never wire up.
+  const trackClassicPending = (work: Promise<void>) => {
+    const marker = {};
+    pendingClassicScripts.add(marker);
+    void work.finally(() => pendingClassicScripts.delete(marker));
+  };
+  const classicRuntime = jsEnabled ? new ClassicScriptRuntime(win, {
+    pageUrl: url,
+    cookies: options.cookies,
+    loadExternal,
+    userAgent: options.settings?.userAgent,
+    onError: (message, source) => vitality.capture(message, source),
+    trackPending: trackClassicPending,
+  }) : null;
   const moduleRuntime = jsEnabled ? new ModuleRuntime(win, {
     pageUrl: url,
     cookies: options.cookies,
@@ -799,22 +817,39 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         const kind = existing ?? (type === 'module' ? 'module'
           : type === 'importmap' ? 'importmap' : null);
         if (!kind) {
-          // Classic external script inserted directly (the loader
-          // pattern with a classic bundle): pending until it loads
-          // or errors, so settle does not serialize the shell while
-          // the bundle is still in flight. Scripts nested in an
-          // inserted subtree are not tracked: innerHTML scripts do
-          // not execute and would never fire load.
-          const src = script.getAttribute?.('src');
-          const scriptEl = script as unknown as {
-            addEventListener?: (t: string, fn: () => void) => void;
-          };
-          if (script === el && src && scriptEl.addEventListener &&
-              !pendingClassicScripts.has(script as object)) {
-            pendingClassicScripts.add(script as object);
-            const done = () => pendingClassicScripts.delete(script as object);
-            scriptEl.addEventListener('load', done);
-            scriptEl.addEventListener('error', done);
+          // Classic script inserted directly (the loader pattern
+          // with a classic bundle): inertify before insertion so
+          // the DOM runtime never loads it in an isolated scope,
+          // then execute through the classic runtime, tracked as
+          // pending work so settle does not serialize the shell
+          // while the bundle is still in flight. Scripts nested
+          // in an inserted subtree are left alone: innerHTML
+          // scripts do not execute in browsers either.
+          if (script === el && classicRuntime &&
+              !script.getAttribute?.('data-hollow-scheduled')) {
+            const type = (script.getAttribute?.('type') ?? '').trim().toLowerCase();
+            const classicTypes = ['', 'text/javascript', 'application/javascript',
+              'text/ecmascript', 'application/ecmascript'];
+            if (classicTypes.includes(type)) {
+              script.setAttribute?.('data-hollow-scheduled', '1');
+              script.setAttribute?.('data-hollow-classic', '1');
+              script.setAttribute?.('type', 'text/hollow-inert');
+              const src = script.getAttribute?.('src');
+              if (src) {
+                script.setAttribute?.('data-hollow-src', src);
+                (script as { removeAttribute?: (n: string) => void })
+                  .removeAttribute?.('src');
+              }
+              // Defer a tick: some loaders append the element,
+              // then set src or textContent.
+              const elRef = script;
+              trackClassicPending(new Promise<void>(resolve => {
+                setTimeout(() => {
+                  classicRuntime.runDynamic(elRef);
+                  resolve();
+                }, 0);
+              }));
+            }
           }
           continue;
         }
@@ -841,10 +876,29 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     html = inertifyModuleScripts(html);
   }
 
-  // Write the HTML into the document
+  // Write the HTML into the document. With JS enabled, classic
+  // scripts execute through hollow's runtime interleaved with
+  // parsing (segmented writes), preserving parse-time ordering;
+  // defer scripts run after the last segment, before close, so
+  // DOMContentLoaded handlers they register still fire.
   const parseStart = Date.now();
-  window.document.write(html);
-  window.document.close();
+  if (classicRuntime) {
+    const parts = splitClassicScripts(html);
+    let scriptIndex = 0;
+    for (const part of parts) {
+      window.document.write(part.html);
+      if (part.kind !== 'script') continue;
+      const elements = window.document
+        .querySelectorAll('script[data-hollow-classic]');
+      const element = elements[scriptIndex++];
+      await classicRuntime.runStatic(part, element);
+    }
+    await classicRuntime.runDeferred();
+    window.document.close();
+  } else {
+    window.document.write(html);
+    window.document.close();
+  }
   // Restore checkpoint overlay state (indeterminate, scroll, focus)
   // that attributes cannot express. No-op on fresh fetched HTML.
   restoreSerializedState(window.document);
@@ -1020,6 +1074,12 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       if (!ssrRich && count < SSR_RICH_ACTIONABLE && (modulePending ||
           (sparse && (classicPending ||
             pendingNetwork.some(isBootOrSameOrigin))))) {
+        JS_EXECUTION_TIMEOUT = Math.max(JS_EXECUTION_TIMEOUT, LONG_CAP_MS);
+      }
+      // Act rebuild on a rich page: a classic bundle still in
+      // flight may be the code that registers the target handler,
+      // so it earns the long cap too instead of dispatching dead.
+      if (actProfile && classicPending) {
         JS_EXECUTION_TIMEOUT = Math.max(JS_EXECUTION_TIMEOUT, LONG_CAP_MS);
       }
 

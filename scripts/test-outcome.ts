@@ -184,7 +184,7 @@ async function main() {
   const snap = (over: Partial<PageSnapshot>): PageSnapshot => ({
     url: 'https://shop.example/search', title: 'Search', textHash: 1,
     textLength: 100, elementCount: 50, optionCount: 0, scrollX: 0, scrollY: 0,
-    statusLabels: [], comboboxValues: [], chipLabels: [], networkCount: 0, ...over,
+    statusLabels: [], comboboxValues: [], chipLabels: [], options: [], networkCount: 0, ...over,
   });
   const linkBefore = snap({
     target: {

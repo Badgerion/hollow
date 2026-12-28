@@ -37,6 +37,7 @@
  */
 
 import type { ActAction, NetworkRequestRecord } from './types';
+import { listActionable } from './actionable';
 
 export type OutcomeStatus =
   | 'committed' | 'no-change' | 'navigated' | 'mismatch' | 'unknown';
@@ -71,9 +72,17 @@ export interface TargetSnapshot {
   selectedValue?: string;
   expanded?: string;
   ariaSelected?: string;
+  /** aria-activedescendant id: keyboard highlight position in a listbox. */
+  activeDescendant?: string;
   isOption: boolean;
   isCombobox: boolean;
   fileCount?: number;
+}
+
+export interface SurfacedOption {
+  elementId: number;
+  label: string;
+  selected?: boolean;
 }
 
 export interface PageSnapshot {
@@ -94,6 +103,8 @@ export interface PageSnapshot {
   comboboxValues: string[];
   /** Selected-value chips (multi-select widgets clear the input). */
   chipLabels: string[];
+  /** Pickable dropdown options with map element IDs, capped. */
+  options: SurfacedOption[];
   target?: TargetSnapshot;
   networkCount: number;
 }
@@ -178,6 +189,8 @@ function snapshotTarget(el: El, pageUrl: string): TargetSnapshot {
   if (expanded !== null && expanded !== undefined) snap.expanded = expanded;
   const ariaSelected = el.getAttribute?.('aria-selected');
   if (ariaSelected !== null && ariaSelected !== undefined) snap.ariaSelected = ariaSelected;
+  const activeDescendant = el.getAttribute?.('aria-activedescendant');
+  if (activeDescendant) snap.activeDescendant = activeDescendant;
   if (type === 'file') snap.fileCount = el.files?.length ?? 0;
   return snap;
 }
@@ -227,11 +240,35 @@ export function snapshotPage(
   let optionCount = 0;
   const comboboxValues: string[] = [];
   const chipLabels: string[] = [];
+  const options: SurfacedOption[] = [];
   try {
     elementCount = document.querySelectorAll('*').length;
-    optionCount = document.querySelectorAll(
+    const optionEls = document.querySelectorAll(
       '[role="option" i], [role="menuitem" i], [role="listbox" i] > *, [role="menu" i] > *',
-    ).length;
+    );
+    optionCount = optionEls.length;
+    // Surface pickable options with their canonical map IDs so a
+    // combobox fill response names what can be picked next, instead
+    // of a bare count the agent must hunt for in the map. Nested
+    // duplicates (option inside listbox child) collapse by label.
+    if (optionCount > 0) {
+      const actionable = listActionable(document as never);
+      const seenLabels = new Set<string>();
+      for (const el of Array.from(optionEls)) {
+        if (options.length >= 20) break;
+        const idx = actionable.indexOf(el as Element);
+        if (idx < 0) continue;
+        const label = labelOf(el as El);
+        if (!label || seenLabels.has(label.toLowerCase())) continue;
+        seenLabels.add(label.toLowerCase());
+        options.push({
+          elementId: idx + 1,
+          label,
+          ...((el as Element).getAttribute?.('aria-selected') === 'true'
+            ? { selected: true } : {}),
+        });
+      }
+    }
     const combos = document.querySelectorAll(
       'input[role="combobox" i], [role="combobox" i], input[aria-expanded], ' +
       'input[aria-autocomplete], input[list]',
@@ -260,6 +297,7 @@ export function snapshotPage(
     statusLabels: statusLabelsOf(document),
     comboboxValues,
     chipLabels,
+    options,
     target: target ? snapshotTarget(target as El, pageUrl) : undefined,
     networkCount,
   };
@@ -553,20 +591,89 @@ export function evaluateOutcome(
     const match = isPassword
       ? readBack === `[redacted:${intended.length}]`
       : readBack === clip(intended, MAX_VALUE) || readBack === intended;
+    const beforeLabels = new Set((before.options ?? []).map(o => o.label.toLowerCase()));
+    const surfaced = (after.options ?? []).filter(
+      o => !beforeLabels.has(o.label.toLowerCase()));
     const evidence = {
       intended: isPassword ? `[redacted:${intended.length}]` : clip(intended, MAX_VALUE),
       valueAfter: readBack,
       ...(before.target?.isCombobox || t.isCombobox
         ? { optionsAfter: after.optionCount, selectionCommitted: false,
-            note: 'Combobox value is typed text; a selection commits only when an option is picked.' }
+            ...(surfaced.length ? { surfacedOptions: surfaced } : {}),
+            note: surfaced.length
+              ? 'Combobox value is typed text; pick a surfacedOptions elementId (or press ArrowDown then Enter with a key act) to commit a selection.'
+              : 'Combobox value is typed text; a selection commits only when an option is picked. No new options surfaced in the map.' }
         : {}),
     };
+    // A combobox fill that surfaces no new options proves only
+    // that text landed; the suggest handler may not be wired at
+    // all. Grade it moderate, not strong.
+    const comboboxNoOptions = (before.target?.isCombobox || t.isCombobox) &&
+      surfaced.length === 0;
     return match
       ? report(action, before, 'committed', evidence,
-          undefined, 'strong', ['field value read back'])
+          comboboxNoOptions
+            ? 'Typed text landed but no options surfaced; the suggest handler may not be wired on this page.'
+            : undefined,
+          comboboxNoOptions ? 'moderate' : 'strong',
+          comboboxNoOptions
+            ? ['field value read back', 'no options surfaced']
+            : ['field value read back'])
       : report(action, before, 'mismatch', evidence,
           'Field value after the act differs from the intended value (the page may have transformed or rejected it).',
           'strong', ['field value read back']);
+  }
+
+  if (action.type === 'key') {
+    const key = action.key ?? '';
+    const valuesBefore = before.comboboxValues;
+    const valuesAfter = after.comboboxValues;
+    const valueChanged = valuesAfter.some((v, i) => v !== valuesBefore[i]);
+    const activeBefore = before.target?.activeDescendant;
+    const activeAfter = after.target?.activeDescendant;
+    const beforeLabels = new Set((before.options ?? []).map(o => o.label.toLowerCase()));
+    const surfaced = (after.options ?? []).filter(
+      o => !beforeLabels.has(o.label.toLowerCase()));
+    const evidence = {
+      key,
+      comboboxValuesBefore: valuesBefore,
+      comboboxValuesAfter: valuesAfter,
+      ...(activeBefore || activeAfter
+        ? { activeDescendantBefore: activeBefore ?? null,
+            activeDescendantAfter: activeAfter ?? null } : {}),
+      ...(surfaced.length ? { surfacedOptions: surfaced } : {}),
+      ...delta, ...net,
+    };
+    // Enter (or Tab) committing a highlighted option moves the
+    // combobox value: that read-back is the selection proof.
+    if (valueChanged && valuesAfter.some(Boolean)) {
+      return report(action, before, 'committed',
+        { ...evidence, selectionCommitted: true },
+        undefined, 'strong', ['combobox value read back after key press']);
+    }
+    if (activeAfter && activeAfter !== activeBefore) {
+      return report(action, before, 'committed',
+        { ...evidence, selectionCommitted: false,
+          note: 'Keyboard highlight moved; press Enter to commit the highlighted option.' },
+        undefined, 'moderate', ['aria-activedescendant moved']);
+    }
+    if (after.optionCount > before.optionCount || surfaced.length) {
+      return report(action, before, 'committed',
+        { ...evidence, selectionCommitted: false,
+          optionsBefore: before.optionCount, optionsAfter: after.optionCount },
+        undefined, 'strong', ['options surfaced after key press']);
+    }
+    const g = gradeDelta(delta, net);
+    if (g.grade === 'strong' || g.grade === 'moderate') {
+      return report(action, before, 'committed', evidence,
+        undefined, g.grade, g.reasons);
+    }
+    if (g.grade === 'weak') {
+      return report(action, before, 'unknown', evidence, WEAK_WARNING, 'weak', g.reasons);
+    }
+    return report(action, before, 'no-change', evidence,
+      `Key press ${key || '(unnamed)'} produced no observable change; the widget may not take keyboard input this way.`,
+      'none', g.reasons);
   }
 
   if (action.type === 'scroll') {

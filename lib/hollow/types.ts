@@ -452,10 +452,15 @@ export interface FileChooserInfo {
 
 export interface ActAction {
   type: 'fill' | 'click' | 'navigate' | 'scroll' | 'select' | 'hover' | 'submit' | 'set-file' | 'upload' | 'drop-file'
+    // Keyboard press on an element: ArrowDown/Enter commit path for
+    // comboboxes whose options cannot be clicked, Escape, Tab, etc.
+    | 'key'
     // Tab-layer chooser completion, driven through the chooser endpoint.
     | 'chooser-resolve' | 'chooser-cancel';
   elementId?: number;
   value?: string;
+  /** Key name for type 'key': ArrowDown, ArrowUp, Enter, Escape, Tab, Home, End, PageDown, PageUp, or a single character. */
+  key?: string;
   url?: string;
   /** Scroll: absolute offsets, or deltas when x/y absent. */
   x?: number;

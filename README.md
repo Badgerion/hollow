@@ -222,11 +222,11 @@ POST /api/perceive { "url": "https://..." }
 
 To interact:
 POST /api/act { "sessionId": "sess:...", "action": { "type": "click", "elementId": 3 } }
-Action types: navigate, click, fill, scroll, select, hover
+Action types: navigate, click, fill, scroll, select, hover, key
 
 Element IDs like [1], [2] in the gdgMap are actionable.
 To search the web: GET /api/search?q=your+query returns clean results plus a sessionId.
-Click a result by elementId with /api/act, or perceive its url directly.
+Perceive a result url directly (direct destination), or click its elementId.
 ```
 
 ---
@@ -290,7 +290,14 @@ injected widgets change text on their own. Rotating volatile text
 report `expectedHref` against `actualUrl` with ordinary redirects
 tolerated. Autocomplete option clicks report the combobox value
 before and after, so a pick that never commits is visible instead
-of silent. Sequences return per-action `outcomes` plus the final
+of silent. A combobox fill whose dropdown opens carries
+`surfacedOptions` (elementId plus label) in the outcome evidence,
+so the pickable options are named without hunting the map. When
+options cannot be clicked, the `key` action is the keyboard commit
+path: `{ "type": "key", "elementId": 54, "key": "ArrowDown" }` to
+highlight (aria-activedescendant movement is reported), then
+`Enter` to commit, verified by combobox value read-back with
+`selectionCommitted` in the evidence. Sequences return per-action `outcomes` plus the final
 `outcome`, and a top-level `warning` appears whenever an outcome is
 `no-change`, `mismatch`, or `unknown` with a warning.
 
@@ -337,12 +344,17 @@ errors are not flagged.
 ```json
 GET /api/search?q=best+coffee+victoria+bc
 → { "query", "engine": "brave", "sessionId", "confidence",
-    "results": [{ "title", "url", "snippet", "elementId" }], "resultCount" }
+    "results": [{ "title", "url", "redirectUrl", "snippet", "elementId" }],
+    "resultCount" }
 ```
 
-Results are extracted from the results page HTML (direct result URLs
-preferred over Brave redirect URLs) and joined to map elementIds, so a
-result can be clicked with `/api/act` or perceived by its `url`. If no
+Results are extracted from the results page HTML and joined to map
+elementIds. Result anchors carry cloaked redirect URLs; Hollow
+resolves them server-side (redirect parameters, cite breadcrumb, and
+the redirect hop itself) so `url` is the direct destination and
+`redirectUrl` keeps the cloaked link. Perceive `url` to reach the
+page; clicking `elementId` follows the cloaked link and may land on
+a redirect interstitial. If no
 results can be extracted, `resultCount` is 0, `confidence` is capped at
 0.4, and the response carries a `warning` plus a retry hint instead of a
 click hint.

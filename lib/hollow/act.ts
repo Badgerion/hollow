@@ -149,7 +149,7 @@ export interface ActOptions {
 
 const KNOWN_ACTIONS = new Set([
   'fill', 'click', 'navigate', 'scroll', 'select', 'hover', 'submit',
-  'set-file', 'upload', 'drop-file', 'chooser-resolve', 'chooser-cancel',
+  'key', 'set-file', 'upload', 'drop-file', 'chooser-resolve', 'chooser-cancel',
 ]);
 
 /** Vault references named by an action: fileIds wins, fileId is legacy single. */
@@ -293,7 +293,21 @@ const KEY_CODES: Record<string, [string, number]> = {
   "'": ['Quote', 222], ':': ['Semicolon', 186], ';': ['Semicolon', 186],
 };
 
+const NAMED_KEYS: Record<string, [string, number]> = {
+  ArrowDown: ['ArrowDown', 40], ArrowUp: ['ArrowUp', 38],
+  ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+  Enter: ['Enter', 13], Escape: ['Escape', 27], Tab: ['Tab', 9],
+  Home: ['Home', 36], End: ['End', 35],
+  PageDown: ['PageDown', 34], PageUp: ['PageUp', 33],
+  Backspace: ['Backspace', 8], Delete: ['Delete', 46],
+  ' ': ['Space', 32],
+};
+
 function keyInit(char: string): Record<string, unknown> {
+  if (NAMED_KEYS[char]) {
+    const [code, keyCode] = NAMED_KEYS[char];
+    return { key: char, code, keyCode, which: keyCode, charCode: 0, shiftKey: false };
+  }
   let code = 'Unidentified';
   let keyCode = 0;
   if (/^[a-zA-Z]$/.test(char)) {
@@ -582,6 +596,10 @@ function validateAction(action: ActAction): string | null {
     case 'hover':
     case 'submit':
       if (action.elementId === undefined) return `${action.type} requires \`elementId\``;
+      return null;
+    case 'key':
+      if (action.elementId === undefined) return 'key requires `elementId`';
+      if (!action.key) return 'key requires `key` (ArrowDown, Enter, Escape, Tab, or a single character)';
       return null;
     case 'set-file':
       if (action.elementId === undefined) return 'set-file requires `elementId`';
@@ -1306,6 +1324,19 @@ async function applyAction(
       finishMeta();
       if (ev.defaultPrevented) return {};
       return { formPlan: planWithFiles(form, session.url, submitter, ctx, document) };
+    } else if (action.type === 'key') {
+      // Keyboard commit path: combobox widgets that never surface
+      // clickable options (or whose option click does not commit)
+      // still take ArrowDown to highlight and Enter to pick, with
+      // aria-activedescendant tracking the highlight. Focus first,
+      // then the full key sequence a real press produces.
+      focusElement(document, target);
+      const init = keyInit(action.key!);
+      const keydownOk = dispatch(window, target, 'KeyboardEvent', 'keydown', init);
+      if (keydownOk && action.key!.length === 1) {
+        dispatch(window, target, 'KeyboardEvent', 'keypress', init);
+      }
+      dispatch(window, target, 'KeyboardEvent', 'keyup', init);
     } else if (action.type === 'click') {
       clickElement(window, document, target);
     }
@@ -1324,7 +1355,8 @@ async function applyAction(
   // bounded chance to land so the returned map carries the options
   // with IDs, instead of a value that looks filled and no way to
   // pick. Plain fields and ordinary clicks pay nothing here.
-  if ((action.type === 'fill' || action.type === 'click' || action.type === 'select') &&
+  if ((action.type === 'fill' || action.type === 'click' || action.type === 'select' ||
+       action.type === 'key') &&
       isComboboxLike(target) && optionCount(document) <= optionsBefore) {
     await waitForOptions(document, optionsBefore);
     await waitSettle(window, Math.min(settleCapMs, 600), ctx.domNetwork, session.url);

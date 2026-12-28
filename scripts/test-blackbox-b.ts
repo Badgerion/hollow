@@ -317,6 +317,173 @@ async function main() {
     fieldLabel(selectEl as never) ?? 'none');
   shapes.window.happyDOM.close();
 
+  // ── F. Keyboard commit: aria-activedescendant combobox ───────
+  // Options render into a body portal after a delay, option click
+  // is deliberately inert (some widgets only take keyboard), and
+  // ArrowDown moves aria-activedescendant while Enter commits.
+  console.log('F keyboard commit combobox');
+  const kbHtml = `<html><head><title>Flights</title></head><body>
+    <label for="origin">Where from?</label>
+    <input id="origin" role="combobox" aria-autocomplete="list"
+      aria-expanded="false" aria-controls="origin-list" autocomplete="off">
+    <div id="picked">picked:none</div>
+    <script>
+      const el = document.getElementById('origin');
+      const cities = ['Victoria (YYJ)', 'Vancouver (YVR)', 'Toronto (YYZ)'];
+      let highlight = -1;
+      function render() {
+        document.getElementById('origin-list')?.remove();
+        const q = el.value.toLowerCase();
+        const matches = cities.filter(c => c.toLowerCase().includes(q));
+        if (!q || !matches.length) { el.setAttribute('aria-expanded', 'false'); return; }
+        const ul = document.createElement('ul');
+        ul.id = 'origin-list';
+        ul.setAttribute('role', 'listbox');
+        matches.forEach((c, i) => {
+          const li = document.createElement('li');
+          li.id = 'origin-opt-' + i;
+          li.setAttribute('role', 'option');
+          li.setAttribute('aria-selected', i === highlight ? 'true' : 'false');
+          li.textContent = c;
+          ul.appendChild(li);
+        });
+        document.body.appendChild(ul);
+        el.setAttribute('aria-expanded', 'true');
+        if (highlight >= 0 && matches[highlight]) {
+          el.setAttribute('aria-activedescendant', 'origin-opt-' + highlight);
+        }
+      }
+      let timer = null;
+      el.addEventListener('input', () => {
+        highlight = -1;
+        clearTimeout(timer);
+        timer = setTimeout(render, 150);
+      });
+      el.addEventListener('keydown', (e) => {
+        const q = el.value.toLowerCase();
+        const matches = cities.filter(c => c.toLowerCase().includes(q));
+        if (e.key === 'ArrowDown') {
+          highlight = Math.min(highlight + 1, matches.length - 1);
+          render();
+        } else if (e.key === 'Enter' && highlight >= 0 && matches[highlight]) {
+          el.value = matches[highlight];
+          document.getElementById('picked').textContent = 'picked:' + matches[highlight];
+          document.getElementById('origin-list')?.remove();
+          el.setAttribute('aria-expanded', 'false');
+        }
+      });
+    </script></body></html>`;
+  const f0 = await perceiveCore({
+    html: kbHtml, url: 'https://example.com/flights', includeDomDelta: false,
+  });
+  const originId = idFor(f0.gdgMap, /\[(\d+)\] input:text[^\n]*label:"Where from/);
+  check('F combobox in initial map', originId > 0, f0.gdgMap.slice(0, 500));
+  const fFill = await performAct(f0.sessionId, {
+    type: 'fill', elementId: originId, value: 'Vic',
+  });
+  const fFillOutcome = fFill.payload.outcome as {
+    evidence?: { surfacedOptions?: { elementId: number; label: string }[];
+      selectionCommitted?: boolean };
+  };
+  const surfaced = fFillOutcome.evidence?.surfacedOptions ?? [];
+  check('F delayed portal options surfaced in fill evidence with IDs',
+    surfaced.some(o => o.label.includes('Victoria') && o.elementId > 0),
+    JSON.stringify(fFillOutcome).slice(0, 800));
+  check('F fill alone does not commit selection',
+    fFillOutcome.evidence?.selectionCommitted === false);
+  const fDown = await performAct(f0.sessionId, {
+    type: 'key', elementId: originId, key: 'ArrowDown',
+  });
+  const fDownOutcome = fDown.payload.outcome as {
+    status?: string; evidence?: { activeDescendantAfter?: string };
+  };
+  check('F ArrowDown moves activedescendant, outcome committed',
+    fDownOutcome.status === 'committed' &&
+    !!fDownOutcome.evidence?.activeDescendantAfter,
+    JSON.stringify(fDownOutcome).slice(0, 800));
+  const fEnter = await performAct(f0.sessionId, {
+    type: 'key', elementId: originId, key: 'Enter',
+  });
+  const fEnterMap = String(fEnter.payload.gdgMap ?? '');
+  const fEnterOutcome = fEnter.payload.outcome as {
+    status?: string; evidence?: { selectionCommitted?: boolean;
+      comboboxValuesAfter?: string[] };
+  };
+  check('F Enter commits highlighted option, selectionCommitted true',
+    fEnterOutcome.status === 'committed' &&
+    fEnterOutcome.evidence?.selectionCommitted === true &&
+    (fEnterOutcome.evidence?.comboboxValuesAfter ?? [])
+      .some(v => v.includes('Victoria')),
+    JSON.stringify(fEnterOutcome).slice(0, 800));
+  check('F picked state visible in map', fEnterMap.includes('picked:Victoria'),
+    fEnterMap.slice(0, 800));
+
+
+  // ── G. Classic-script globals persist across scripts ──
+  // Regression: the DOM runtime evaluated each classic script in
+  // an isolated scope, so a data queue and helper defined with
+  // top-level var/function in early inline scripts were invisible
+  // to later scripts and to the async bundle that registers the
+  // delegated typing handlers. The widget never initialized.
+  console.log('G classic-script globals + async bundle handlers');
+  const asyncBundle = 'data:text/javascript,' + encodeURIComponent(`
+    var bundleReady = true;
+    document.addEventListener('input', function (e) {
+      if (e.target.id !== 'city') return;
+      var list = document.getElementById('city-list');
+      list.innerHTML = '';
+      queueData.forEach(function (name) {
+        if (name.toLowerCase().indexOf(e.target.value.toLowerCase()) !== 0) return;
+        var opt = document.createElement('div');
+        opt.setAttribute('role', 'option');
+        opt.textContent = name;
+        opt.addEventListener('click', function () {
+          document.getElementById('city').value = name;
+          document.getElementById('picked').textContent = 'picked:' + name;
+          list.innerHTML = '';
+        });
+        list.appendChild(opt);
+      });
+      document.getElementById('city').setAttribute('aria-expanded', 'true');
+    });
+  `);
+  const classicHtml = `<html><head><title>Flights</title>
+    <script>var queueData; function registerData(items) { queueData = items; }</script>
+    <script async src="${asyncBundle}"></script>
+    </head><body>
+    <label for="city">Where from?</label>
+    <input id="city" role="combobox" aria-expanded="false" aria-haspopup="true"
+      aria-autocomplete="inline" placeholder="Where from?">
+    <div id="city-list" role="listbox"></div>
+    <div id="picked">picked:none</div>
+    <script>registerData(['Victoria (YYJ)', 'Toronto (YYZ)']);</script>
+    </body></html>`;
+  const g0 = await perceiveCore({
+    html: classicHtml, url: 'https://example.com/classic', includeDomDelta: false,
+  });
+  const gCityId = idFor(g0.gdgMap, /\[(\d+)\] input:text[^\n]*label:"Where from/);
+  check('G combobox in initial map', gCityId > 0, g0.gdgMap.slice(0, 500));
+  const gFill = await performAct(g0.sessionId, {
+    type: 'fill', elementId: gCityId, value: 'Vic',
+  });
+  const gOutcome = gFill.payload.outcome as {
+    evidence?: { surfacedOptions?: { elementId: number; label: string }[];
+      selectionCommitted?: boolean };
+  };
+  const gSurfaced = gOutcome.evidence?.surfacedOptions ?? [];
+  const victoria = gSurfaced.find(o => o.label.includes('Victoria'));
+  check('G async bundle handler surfaces option after fill',
+    !!victoria, JSON.stringify(gOutcome).slice(0, 800));
+  if (victoria) {
+    const gPick = await performAct(g0.sessionId, {
+      type: 'click', elementId: victoria.elementId,
+    });
+    const gPickMap = String(gPick.payload.gdgMap ?? '');
+    check('G option click commits picked value',
+      gPickMap.includes('picked:Victoria'),
+      gPickMap.slice(0, 800));
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);
 }
