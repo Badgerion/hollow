@@ -106,6 +106,32 @@ const KNOWN_ACTIONS = new Set([
 ]);
 
 /** Vault references named by an action: fileIds wins, fileId is legacy single. */
+
+/**
+ * Set a field value the way typing does. Frameworks with controlled
+ * inputs install their own value setter on the element to track
+ * changes; assigning el.value directly updates their tracker too,
+ * so the following input event looks like no change and state never
+ * updates, then the next re-render wipes the field. Calling the
+ * prototype setter bypasses the tracker, exactly like real typing.
+ */
+function setFieldValue(window: unknown, target: Element, value: string): void {
+  const tag = target.tagName?.toLowerCase();
+  const proto = tag === 'textarea'
+    ? (window as unknown as { HTMLTextAreaElement?: { prototype: object } })
+        .HTMLTextAreaElement?.prototype
+    : tag === 'select'
+      ? (window as unknown as { HTMLSelectElement?: { prototype: object } })
+          .HTMLSelectElement?.prototype
+      : (window as unknown as { HTMLInputElement?: { prototype: object } })
+          .HTMLInputElement?.prototype;
+  const setter = proto
+    ? Object.getOwnPropertyDescriptor(proto, 'value')?.set
+    : undefined;
+  if (setter) setter.call(target, value);
+  else (target as unknown as HTMLInputElement).value = value;
+}
+
 export function actionFileIds(action: ActAction): string[] {
   if (Array.isArray(action.fileIds)) return action.fileIds;
   return action.fileId ? [action.fileId] : [];
@@ -519,7 +545,8 @@ async function applyAction(
 
   try {
     if (action.type === 'fill') {
-      (target as unknown as HTMLInputElement).value = action.value!;
+      try { target.focus?.(); } catch { /* focus is best effort */ }
+      setFieldValue(window, target, action.value!);
       meta.inputType = targetType;
       if (targetTag === 'textarea') {
         target.textContent = action.value!;
@@ -553,7 +580,7 @@ async function applyAction(
       target.dispatchEvent(new (window.Event as unknown as typeof Event)('scroll', { bubbles: true }));
       meta.scrollState = { x: window.scrollX || 0, y: window.scrollY || 0 };
     } else if (action.type === 'select') {
-      (target as unknown as HTMLSelectElement).value = action.value!;
+      setFieldValue(window, target, action.value!);
       target.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }));
       target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
     } else if (action.type === 'set-file') {

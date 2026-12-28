@@ -25,6 +25,7 @@ import { calculateLayout } from '../lib/hollow/yoga-layout';
 import { listActionable, fieldLabel } from '../lib/hollow/actionable';
 import { transformModule } from '../lib/hollow/modules';
 import { perceiveCore } from '../lib/hollow/pipeline';
+import { performActSequence } from '../lib/hollow/act';
 
 let passed = 0;
 let failed = 0;
@@ -229,6 +230,38 @@ async function main() {
     textSite.gdgMap.slice(0, 800));
   check('text map IDs match canonical enumeration',
     textSite.actionableCount === 3, String(textSite.actionableCount));
+
+  // ── Controlled-input fill: framework value tracking ───────────
+  const controlled = await perceiveCore({
+    url: 'https://example.com/controlled',
+    html: `<html><body><input id="name" name="name"><button id="rerender">Rerender</button>
+      <script>
+        const el = document.getElementById('name');
+        let state = '';
+        const proto = Object.getPrototypeOf(el);
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        let tracked = desc.get.call(el);
+        Object.defineProperty(el, 'value', {
+          get() { return desc.get.call(this); },
+          set(v) { tracked = v; desc.set.call(this, v); },
+        });
+        el.addEventListener('input', () => {
+          if (el.value !== tracked) { tracked = el.value; state = el.value; }
+        });
+        document.getElementById('rerender').addEventListener('click', () => {
+          desc.set.call(el, state);
+          document.title = 'state:' + state;
+        });
+      </script></body></html>`,
+    includeDomDelta: false,
+  });
+  const rerendered = await performActSequence(controlled.sessionId, [
+    { type: 'fill', elementId: 1, value: 'Ada' },
+    { type: 'click', elementId: 2 },
+  ]);
+  const rerenderMap = String(rerendered.payload.gdgMap ?? '');
+  check('fill updates controlled-input state, survives re-render',
+    rerenderMap.includes('value:"Ada"'), rerenderMap.slice(0, 400));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   // Fetch keepalive sockets to the fixture server hold the loop.
