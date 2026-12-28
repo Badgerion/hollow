@@ -327,6 +327,7 @@ export class ConnectionKeeper {
         const headers: Record<string, string> = {
           accept: 'text/event-stream',
           'cache-control': 'no-cache',
+          'user-agent': 'hollow/0.1 (+https://github.com/Badgerion/hollow)',
         };
         if (cookieHeader) headers.cookie = cookieHeader;
         if (record.lastEventId) headers['last-event-id'] = record.lastEventId;

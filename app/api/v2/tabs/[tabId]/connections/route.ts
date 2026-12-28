@@ -94,9 +94,18 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
     if (body.lastEventId) record.lastEventId = body.lastEventId;
     await saveTab(tab);
     const profile = kind === 'eventsource' ? await getProfile(tab.profileId) : null;
+    // Busy streams emit many messages a second; persisting each one
+    // would hammer the store and race itself. Status changes persist
+    // immediately, message progress at most every two seconds.
+    let lastMessagePersist = 0;
     const held = getKeeper().connect(record, {
       onStatus: (rec, detail) => persistConnection(tab.tabId, rec, detail),
-      onMessage: (rec) => persistConnection(tab.tabId, rec, `message on ${rec.url}`),
+      onMessage: (rec) => {
+        const now = Date.now();
+        if (now - lastMessagePersist < 2000) return;
+        lastMessagePersist = now;
+        return persistConnection(tab.tabId, rec, `message on ${rec.url}`);
+      },
       onSetCookie: async (_rec, setCookies, cookieUrl) => {
         const p = await getProfile(tab.profileId);
         if (!p) return;
@@ -106,6 +115,10 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
     }, Math.min(Math.max(body.maxReconnects ?? 10, 0), 100), {
       cookieHeader: profile ? cookieHeaderForUrl(profile.cookies, url) : undefined,
     });
+    // Persist the connecting state before responding: on serverless
+    // the instance may freeze right after the response, and the
+    // registry must not keep claiming the wire was only observed.
+    await persistConnection(tab.tabId, held, `connecting to ${held.url}`);
     return NextResponse.json({
       connection: { ...held, heldByKeeper: true },
       note: 'Keeper holds the wire in this process. On serverless it dies with the warm instance; re-register to reconnect with resume data.',
