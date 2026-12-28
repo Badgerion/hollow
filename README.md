@@ -419,7 +419,12 @@ Phase 3 adds the rest of the browser surface:
   failure, re-selection replaces the prior selection and always
   fires input/change (deterministic for agents, where a human
   picker might treat re-selection as a cancel), and an empty
-  `fileIds` array clears the selection.
+  `fileIds` array clears the selection. Proven against a real
+  production React bundle with a real dropzone library
+  (`npm run test:react-upload`): synthetic `onChange` state,
+  controlled-input reset and re-pick, chooser resolve into
+  `acceptedFiles`, and multi-file drop through the library's own
+  `DataTransfer` handling, bytes verified at the server.
 - **File chooser events.** Clicking a file input, its label, or a
   custom upload button does not block on a picker: the act response
   carries `fileChooser` (`elementId`, `multiple`, `accept`,

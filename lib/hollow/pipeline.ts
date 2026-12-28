@@ -720,7 +720,12 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
   // ── Step 2: Happy DOM — parse HTML, execute JS ───────────────────────────────
   const domStart = Date.now();
   const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, popups, liveConnections, networkRequests, indexedDB: indexedDBController, timings: domTimings } = await step('2-happy-dom', () =>
-    buildDOM(html, finalUrl, { cookies: jar, storage: injectStorage, settings: req.settings })
+    buildDOM(html, finalUrl, {
+      cookies: jar, storage: injectStorage, settings: req.settings,
+      // Checkpoint HTML is already post-JS: re-running its scripts
+      // remounts SPAs and wipes action-produced state from the map.
+      disableJavaScriptEvaluation: req.htmlIsCheckpoint === true,
+    })
   );
   // Cookies page scripts set via document.cookie join the jar.
   try {

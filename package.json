@@ -28,7 +28,8 @@
     "test:indexeddb": "tsx scripts/test-indexeddb.ts",
     "test:mirror-nav": "tsx scripts/test-mirror-nav.ts",
     "test:mirror-tabs": "tsx scripts/test-mirror-tabs.ts",
-    "test:keeper-sse": "tsx scripts/test-keeper-sse.ts"
+    "test:keeper-sse": "tsx scripts/test-keeper-sse.ts",
+    "test:react-upload": "tsx scripts/test-react-upload.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
@@ -52,6 +53,8 @@
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
     "@types/uuid": "^10.0.0",
+    "esbuild": "^0.27.4",
+    "react-dropzone": "^20.2.3",
     "tsx": "^4.19.0",
     "typescript": "^5.5.0"
   }

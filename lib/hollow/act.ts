@@ -600,12 +600,23 @@ async function applyAction(
       const win = window as unknown as { DataTransfer: typeof DataTransfer };
       const dt = new win.DataTransfer();
       for (const file of files) dt.items.add(constructDomFile(window, file) as never);
-      for (const type of ['dragenter', 'dragover', 'drop']) {
+      // Browsers fire dragleave at the drop target after drop;
+      // without it drag-state trackers (dropzone libraries counting
+      // entered targets) stay stuck in drag-active forever.
+      for (const type of ['dragenter', 'dragover', 'drop', 'dragleave']) {
         const ev = new (window.Event as unknown as typeof Event)(type, {
           bubbles: true, cancelable: true,
         }) as Event & { dataTransfer?: unknown };
         Object.defineProperty(ev, 'dataTransfer', { value: dt });
         target.dispatchEvent(ev as never);
+        if (type === 'dragenter') {
+          // Dropzone libraries evaluate dragged files async on
+          // dragenter and dispatch drag-active when that resolves.
+          // Firing drop in the same tick lets the enter dispatch
+          // land after drop's reset, sticking drag-active on.
+          // Human drags separate enter and drop; yield likewise.
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
       }
       meta.inputType = 'file';
       meta.uploadOutcome = {
@@ -977,7 +988,7 @@ export async function performActSequence(
       const lastHarvest = harvests[harvests.length - 1];
       window.happyDOM.close();
       return perceiveResult({
-        html: mutatedHtml, url: session.url, sessionId, cookies: jar,
+        html: mutatedHtml, htmlIsCheckpoint: true, url: session.url, sessionId, cookies: jar,
         expectedVersion, settings: opts.settings,
         storage: opts.storage
           ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {}, indexedDB: lastHarvest?.indexedDB }
@@ -1000,7 +1011,7 @@ export async function performActSequence(
       const lastHarvest = harvests[harvests.length - 1];
       window.happyDOM.close();
       return perceiveResult({
-        html: mutatedHtml, url: session.url, sessionId, cookies: jar,
+        html: mutatedHtml, htmlIsCheckpoint: true, url: session.url, sessionId, cookies: jar,
         expectedVersion, settings: opts.settings,
         storage: opts.storage
           ? { local: lastHarvest?.local ?? {}, session: lastHarvest?.session ?? {}, indexedDB: lastHarvest?.indexedDB }
@@ -1143,7 +1154,7 @@ export async function performActSequence(
   window.happyDOM.close();
 
   const outcome = await perceiveResult({
-    html: mutatedHtml,
+    html: mutatedHtml, htmlIsCheckpoint: true,
     url: session.url,
     sessionId,
     cookies: jar,

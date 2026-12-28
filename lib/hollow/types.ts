@@ -385,6 +385,15 @@ export interface PerceiveRequest {
   refresh?: boolean;
   /** Skip network fetch — parse this HTML directly. Useful for testing or pre-fetched content. */
   html?: string;
+  /**
+   * Internal only: `html` is a serialized post-JS checkpoint (act
+   * mutation), not a fresh document. Scripts must not re-run:
+   * re-executing a bundle remounts the app and wipes the very state
+   * the action just produced (a React uploader's accepted-files
+   * list reads empty again), and repeats page side effects. The
+   * checkpoint DOM is mapped as-is, same rule as screenshot renders.
+   */
+  htmlIsCheckpoint?: boolean;
   /** Hydra hook — opaque state ID passed to the registered StateProvider for hydrate/dehydrate. */
   stateId?: string;
   /** Set false to omit the full page HTML from the response (large pages). Default true. */
