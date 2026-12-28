@@ -58,7 +58,7 @@ function parseSnippets(html: string): SnippetEntry[] {
   // <div class="generic-snippet"><div class="content ...">snippet</div>
   // The redirect href is unique per result and also appears in the map,
   // which makes it the exact join key between snippet and result.
-  const blockRe = /<a href="(\/go\/v1\/[^"]+)"[^>]*>(?:(?!<\/a>)[\s\S]){0,4000}?search-snippet-title[^>]*title="([^"]+)"[^>]*>[^<]*<\/div><\/a>[\s\S]{0,400}?class="content[^"]*"[^>]*>([\s\S]{0,600}?)<\/div>/g;
+  const blockRe = /<a href="(\/go\/v1[#/][^"]+)"[^>]*>(?:(?!<\/a>)[\s\S]){0,4000}?search-snippet-title[^>]*title="([^"]+)"[^>]*>[^<]*<\/div><\/a>[\s\S]{0,400}?class="content[^"]*"[^>]*>([\s\S]{0,600}?)<\/div>/g;
   let m: RegExpExecArray | null;
   while ((m = blockRe.exec(html)) !== null) {
     const title = decodeEntities(m[2]).trim();
@@ -144,7 +144,7 @@ export function parseHtmlResults(html: string): SearchResult[] {
     const hrefMatch = attrs.match(/href\s*=\s*"([^"]+)"|href\s*=\s*'([^']+)'/i);
     if (!hrefMatch) continue;
     let url = decodeEntities(hrefMatch[1] ?? hrefMatch[2]);
-    const isBraveRedirect = url.startsWith('/go/v1/');
+    const isBraveRedirect = /^\/go\/v1[#/]/.test(url);
     if (isBraveRedirect) url = 'https://search.brave.com' + url;
     if (!/^https?:\/\//i.test(url)) continue;
     if (!isBraveRedirect && isBraveChrome(url)) continue;
@@ -184,7 +184,7 @@ function parseMapHrefResults(gdgMap: string): SearchResult[] {
   let m: RegExpExecArray | null;
   while ((m = lineRe.exec(gdgMap)) !== null) {
     let url = decodeEntities(m[3]);
-    const isBraveRedirect = url.startsWith('/go/v1/');
+    const isBraveRedirect = /^\/go\/v1[#/]/.test(url);
     if (isBraveRedirect) url = 'https://search.brave.com' + url;
     if (!/^https?:\/\//i.test(url)) continue;
     if (!isBraveRedirect && isBraveChrome(url)) continue;

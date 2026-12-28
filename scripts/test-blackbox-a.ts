@@ -54,6 +54,9 @@ const spatialMap = `[Viewport: 1280x800]
 const results = parseResults(spatialMap, braveHtml);
 ok('search extracts results from HTML when map has no hrefs', results.length === 2, JSON.stringify(results));
 ok('redirect result kept with snippet', results[0].url.includes('/go/v1/') && !!results[0].snippet?.includes('Top rated'));
+const hashHtml = '<a href="/go/v1#abc123"><div class="title search-snippet-title" title="Hash Redirect Result Title">x</div></a><div class="generic-snippet"><div class="content">hash snippet text here</div></div>';
+const hashResults = parseResults('', hashHtml);
+ok('hash redirect result kept', hashResults.length === 1 && hashResults[0].url.includes('/go/v1#'));
 ok('direct result deduped', results.filter(r => r.url === 'https://example-cafe.ca/menu').length === 1);
 ok('elementId joined by title (redirect result)', results[0].elementId === 21, JSON.stringify(results[0]));
 ok('elementId joined by title (direct result)', results[1].elementId === 22, JSON.stringify(results[1]));
