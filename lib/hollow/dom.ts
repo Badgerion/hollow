@@ -703,6 +703,20 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
           scripts.push(found as typeof el);
         }
       }
+      // Modulepreload hints would make the DOM runtime compile the
+      // bundle itself; the module runtime fetches what it needs.
+      const links: typeof el[] = [];
+      if (el?.tagName?.toLowerCase() === 'link') links.push(el);
+      if (el?.querySelectorAll) {
+        for (const found of Array.from(el.querySelectorAll('link'))) {
+          links.push(found as typeof el);
+        }
+      }
+      for (const link of links) {
+        if ((link.getAttribute?.('rel') ?? '').trim().toLowerCase() === 'modulepreload') {
+          link.setAttribute?.('rel', 'hollow-modulepreload');
+        }
+      }
       for (const script of scripts) {
         const type = (script.getAttribute?.('type') ?? '').trim().toLowerCase();
         const existing = script.getAttribute?.('data-hollow-module');
@@ -778,7 +792,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // - wipe: hydration destroying SSR content (BBC) is detected early so the
   //   pipeline can fall back to text extraction without burning the cap.
   const hasModuleScripts = /data-hollow-module="module"/.test(html);
-  const JS_EXECUTION_TIMEOUT = hasModuleScripts
+  let JS_EXECUTION_TIMEOUT = hasModuleScripts
     ? 12_000
     : ssrRich && mode !== 'full' ? 1_500 : 3_000;
   const MIN_SETTLE_MS = ssrRich && mode !== 'full' ? 300 : 600;
@@ -807,6 +821,15 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       }
       const pendingWork = (moduleRuntime?.pendingCount ?? 0) > 0 ||
         networkRequests.some(r => r.status === undefined && !r.error);
+      // Loader pattern: a classic inline script fetches a manifest,
+      // then inserts a module bundle. The initial HTML has no module
+      // script, so the short cap would cut the boot off. Pending
+      // module work, or pending network on an empty shell, earns the
+      // long cap.
+      if ((moduleRuntime?.pendingCount ?? 0) > 0 ||
+          (pendingWork && count < 2 && !ssrRich)) {
+        JS_EXECUTION_TIMEOUT = Math.max(JS_EXECUTION_TIMEOUT, 12_000);
+      }
       if (pendingWork && elapsed < JS_EXECUTION_TIMEOUT) {
         stablePolls = 0;
         lastCount = count;
@@ -834,7 +857,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     await Promise.race([
       Promise.all([
         window.happyDOM.waitUntilComplete(),
-        moduleRuntime ? moduleRuntime.waitForModules(JS_EXECUTION_TIMEOUT) : Promise.resolve(),
+        moduleRuntime ? moduleRuntime.waitForModules(12_000) : Promise.resolve(),
       ]),
       settlePromise,
     ]);

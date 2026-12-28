@@ -72,7 +72,7 @@ async function main() {
       '/circ-b.js': ['text/javascript',
         `import { aValue } from './circ-a.js'; export const bValue = 'B';`],
       '/dynamic.js': ['text/javascript',
-        `document.body.dataset.dynamicModule = 'yes';`],
+        `document.body.dataset.dynamicModule = String(Number(document.body.dataset.dynamicModule || 0) + 1);`],
     };
     const route = routes[req.url ?? ''];
     if (!route) { res.statusCode = 404; res.end('nope'); return; }
@@ -105,7 +105,7 @@ async function main() {
         .dataset.meta === `${base}/entry.js`);
     check('dynamically inserted module script executes',
       (dom.document.body as unknown as { dataset: Record<string, string> })
-        .dataset.dynamicModule === 'yes');
+        .dataset.dynamicModule === '1');
     check('nomodule script does not run', bodyText.includes('hello 42'));
     check('no module js errors', dom.vitality.getErrors().length === 0,
       JSON.stringify(dom.vitality.getErrors()));

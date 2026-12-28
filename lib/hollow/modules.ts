@@ -568,6 +568,10 @@ function attrValue(attrs: string, name: string): string | null {
  * checkpoint re-perceive recognizes them again.
  */
 export function inertifyModuleScripts(html: string): string {
+  // Static modulepreload hints get the same treatment as dynamic
+  // ones: the module runtime fetches bundles itself.
+  html = html.replace(/\brel\s*=\s*(["'])modulepreload\1/gi,
+    'rel=$1hollow-modulepreload$1');
   return html.replace(SCRIPT_TAG_RE, (whole, attrs: string, body: string) => {
     const type = (attrValue(attrs, 'type') ?? '').trim().toLowerCase();
     const already = attrValue(attrs, 'data-hollow-module');
