@@ -13,10 +13,116 @@
 
 export interface SearchResult {
   title: string;
+  /** Direct destination URL when one could be recovered. */
   url: string;
+  /**
+   * The cloaked redirect URL the result anchor actually carried,
+   * present only when `url` is the recovered direct destination.
+   * Perceiving `url` reaches the page; clicking the map element
+   * follows the redirect and may land on an interstitial.
+   */
+  redirectUrl?: string;
   snippet?: string;
   /** Element ID in the session map, usable with POST /api/act click. */
   elementId?: number;
+}
+
+/** True for cloaked redirect links (engine /go/ style paths). */
+export function isRedirectUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return /^\/go\/v\d+\/[\w-]{20,}$/.test(u.pathname) ||
+      (/^\/go\/v\d+$/.test(u.pathname) && u.hash.length > 20);
+  } catch {
+    return /^\/go\/v\d+[#/]/.test(url);
+  }
+}
+
+/**
+ * Fragment-cloaked redirect links carry their token in the fragment,
+ * which never reaches a server. The path form of the same link is
+ * what the engine's own client script navigates to, and it answers
+ * with a plain HTTP redirect to the destination. Normalize
+ * /go/v1#TOKEN to /go/v1/TOKEN?r=1 so the redirect can be resolved
+ * server-side; other URLs pass through unchanged.
+ */
+export function normalizeCloakedRedirect(url: string): string {
+  try {
+    const u = new URL(url);
+    const token = u.hash.replace(/^#/, '');
+    if (/^\/go\/v\d+$/.test(u.pathname) && /^[\w-]{20,}$/.test(token)) {
+      u.pathname = `${u.pathname}/${token}`;
+      u.hash = '';
+      if (!u.searchParams.has('r')) u.searchParams.set('r', '1');
+      return u.toString();
+    }
+    if (/^\/go\/v\d+\/[\w-]{20,}$/.test(u.pathname) && !u.search) {
+      u.searchParams.set('r', '1');
+      return u.toString();
+    }
+    return url;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Destination hidden in a redirect link's query parameters: plain
+ * urlencoded targets (u=, url=, target=, redirect=, dest=) and the
+ * base64url-encoded variant some engines use. Returns null when no
+ * parameter decodes to an http(s) URL.
+ */
+export function decodeRedirectParam(url: string): string | null {
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  for (const key of ['u', 'url', 'target', 'redirect', 'dest', 'destination', 'to']) {
+    const raw = u.searchParams.get(key);
+    if (!raw) continue;
+    if (/^https?:\/\//i.test(raw)) return raw;
+    // Base64url payload, sometimes with a short prefix before the
+    // encoded blob. Try the whole value, then suffixes after the
+    // first separator characters engines prepend.
+    for (const candidate of [raw, raw.replace(/^[^A-Za-z0-9+/=_-]+/, '')]) {
+      try {
+        const b64 = candidate.replace(/-/g, '+').replace(/_/g, '/');
+        const decoded = Buffer.from(b64, 'base64').toString('utf8');
+        const m = decoded.match(/https?:\/\/[^\s"'<>]+/);
+        if (m) return m[0];
+      } catch { /* not base64 */ }
+    }
+  }
+  return null;
+}
+
+/**
+ * Destination reconstructed from a result anchor's cite breadcrumb:
+ * "https:// www150.statcan.gc.ca › n1 › daily › page.htm". Segments
+ * are humanized on some engines (spaces for hyphens, a "home"
+ * placeholder for omitted path), so reconstruction is a fallback
+ * behind server-side redirect resolution, and breadcrumbs carrying
+ * the placeholder or truncation marks are refused rather than
+ * guessed.
+ */
+export function breadcrumbUrl(anchorInnerHtml: string): string | null {
+  const cite = anchorInnerHtml.match(/<cite[^>]*>([\s\S]{0,600}?)<\/cite>/i);
+  if (!cite) return null;
+  const text = stripTags(cite[1]);
+  const m = text.match(/^(https?):\/\/\s*([^\s›]+)\s*(.*)$/i);
+  if (!m) return null;
+  const host = m[2].toLowerCase();
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return null;
+  const rest = m[3].trim();
+  const segments = rest
+    ? rest.split('›').map(s => s.trim()).filter(Boolean)
+    : [];
+  for (const seg of segments) {
+    if (seg === 'home' || seg.includes('…') || seg.includes('...')) return null;
+    if (!/^[\w\-._~%+]+( [\w\-._~%+]+)*$/.test(seg)) return null;
+  }
+  const path = segments
+    .map(seg => seg.replace(/ +/g, '-'))
+    .join('/');
+  return `${m[1].toLowerCase()}://${host}${path ? `/${path}` : ''}`;
 }
 
 function decodeEntities(s: string): string {
@@ -172,7 +278,22 @@ export function parseHtmlResults(html: string): SearchResult[] {
     const snippet = snippetMatch ? stripTags(snippetMatch[1]).slice(0, 300) : undefined;
     if (!marked && !snippet && title.length < 25) continue;
 
-    results.push({ title, url, ...(snippet ? { snippet } : {}) });
+    // Cloaked redirect anchor: recover the direct destination from
+    // the redirect parameters or the cite breadcrumb inside the
+    // anchor. The redirect stays available as redirectUrl; the
+    // search route additionally resolves unresolved redirects
+    // server-side, which outranks breadcrumb reconstruction.
+    let directUrl: string | undefined;
+    if (isBraveRedirect || isRedirectUrl(url)) {
+      directUrl = decodeRedirectParam(url) ?? breadcrumbUrl(inner) ?? undefined;
+      if (directUrl && isBraveChrome(directUrl)) directUrl = undefined;
+    }
+    results.push({
+      title,
+      url: directUrl ?? url,
+      ...(directUrl ? { redirectUrl: url } : {}),
+      ...(snippet ? { snippet } : {}),
+    });
   }
   return results;
 }
@@ -271,20 +392,28 @@ export function parseResults(gdgMap: string, domDelta = ''): SearchResult[] {
   for (const cand of candidates) {
     if (!cand.title || cand.title.length < 4) continue;
     const snippet = cand.snippet ??
-      findSnippet(snippets, cand.title, cand.url);
+      findSnippet(snippets, cand.title, cand.redirectUrl ?? cand.url);
     const urlKey = cand.url.replace(/\/$/, '');
     const titleKey = normalizeTitle(cand.title).slice(0, 60);
     const existingIdx = byUrl.get(urlKey) ?? (titleKey.length >= 12 ? byTitle.get(titleKey) : undefined);
     if (existingIdx !== undefined) {
       const existing = results[existingIdx];
-      const candIsRedirect = cand.url.includes('search.brave.com/go/');
-      const existingIsRedirect = existing.url.includes('search.brave.com/go/');
-      // Prefer the direct URL over Brave's redirect for the same result,
-      // keeping whichever snippet/elementId either copy carried.
-      if (existingIsRedirect && !candIsRedirect) {
+      const cloaked = (u: string) => isRedirectUrl(u) || /\/go\/v\d+[#/]/.test(u);
+      const candIsRedirect = cloaked(cand.url);
+      const existingIsRedirect = cloaked(existing.url);
+      // Prefer the direct URL over the redirect for the same result,
+      // keeping whichever snippet/elementId either copy carried. A
+      // candidate whose url is direct without a redirectUrl (a real
+      // anchor href) also outranks a breadcrumb reconstruction.
+      const candOutranks = (existingIsRedirect && !candIsRedirect) ||
+        (!!existing.redirectUrl && !cand.redirectUrl && !candIsRedirect &&
+          cand.url !== existing.url);
+      if (candOutranks) {
         results[existingIdx] = {
           title: cand.title.length >= existing.title.length ? cand.title : existing.title,
           url: cand.url,
+          ...((existing.redirectUrl ?? cand.redirectUrl)
+            ? { redirectUrl: existing.redirectUrl ?? cand.redirectUrl } : {}),
           ...(existing.snippet ?? snippet ? { snippet: existing.snippet ?? snippet } : {}),
           ...(cand.elementId ?? existing.elementId !== undefined
             ? { elementId: cand.elementId ?? existing.elementId } : {}),
@@ -292,6 +421,15 @@ export function parseResults(gdgMap: string, domDelta = ''): SearchResult[] {
         byUrl.set(urlKey, existingIdx);
       } else {
         if (!existing.snippet && snippet) existing.snippet = snippet;
+        if (!existing.redirectUrl && cand.redirectUrl) {
+          existing.redirectUrl = cand.redirectUrl;
+        }
+        if (existingIsRedirect && cand.redirectUrl) {
+          // Existing copy is the bare redirect; candidate recovered
+          // a direct destination for it.
+          existing.url = cand.url;
+          existing.redirectUrl = cand.redirectUrl;
+        }
         if (existing.elementId === undefined && cand.elementId !== undefined) {
           existing.elementId = cand.elementId;
         }

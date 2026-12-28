@@ -340,6 +340,56 @@ export async function fetchUrl(url: string, jar: StoredCookie[] = [], settings?:
   return validateAndRetry(result, url);
 }
 
+/**
+ * Resolve a redirect link to its destination without downloading the
+ * destination page. Search engines and link shorteners cloak result
+ * URLs behind redirect hops; an agent handed the cloaked URL lands on
+ * an interstitial or JS wall, while the Location header of the first
+ * cross-host hop is the real destination. Same-host hops (confirm
+ * steps, scheme upgrades) are followed, bounded; the first
+ * cross-host Location is returned unfetched. Returns null when the
+ * link does not redirect anywhere useful. SSRF guard runs per hop.
+ */
+export async function resolveRedirectTarget(
+  url: string,
+  referer?: string,
+  timeoutMs = 3_000,
+): Promise<string | null> {
+  const hop = nativeHop({
+    ...CHROME_HEADERS,
+    ...(referer ? { Referer: referer, 'Sec-Fetch-Site': 'same-origin' } : {}),
+  });
+  let current = url;
+  const deadline = Date.now() + timeoutMs;
+  for (let redirects = 0; redirects < 4; redirects++) {
+    await assertFetchableUrl(current);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    let result: HopResult;
+    try {
+      result = await hop(current, {}, remaining);
+    } catch {
+      return null;
+    }
+    if (!REDIRECT_STATUSES.has(result.statusCode) || !result.location) {
+      return null;
+    }
+    let next: string;
+    try {
+      next = new URL(result.location, current).toString();
+    } catch {
+      return null;
+    }
+    let sameHost = false;
+    try {
+      sameHost = new URL(next).hostname === new URL(current).hostname;
+    } catch { /* keep false */ }
+    if (!sameHost) return next;
+    current = next;
+  }
+  return current !== url ? current : null;
+}
+
 // ─── Native form submission transport (phase 3) ─────────────────────────────
 
 export interface FormFetchResult {

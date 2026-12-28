@@ -8,7 +8,10 @@
  */
 
 import assert from 'node:assert/strict';
-import { parseResults, parseHtmlResults } from '../lib/hollow/search-parse';
+import {
+  parseResults, parseHtmlResults, breadcrumbUrl, decodeRedirectParam,
+  normalizeCloakedRedirect, isRedirectUrl,
+} from '../lib/hollow/search-parse';
 import { applyContentCap, contentConfidenceCap } from '../lib/hollow/confidence';
 import { detectChallenge } from '../lib/hollow/challenge';
 import { detectErrorState, applyErrorStateCap } from '../lib/hollow/error-state';
@@ -77,6 +80,51 @@ const textMap = `  [8] a "A Real Result Title From Text Tier"  href:https://site
 const fromMap = parseResults(textMap, '');
 ok('map href fallback parses, brave chrome skipped',
   fromMap.length === 1 && fromMap[0].elementId === 8 && fromMap[0].url === 'https://site.example/article');
+
+// Direct URL recovery: cite breadcrumb inside a cloaked anchor.
+const crumbHtml = `<a href="/go/v1#${'A'.repeat(48)}">
+  <cite class="snippet-url">https:// www150.example.gc.ca <span>› n1 › daily › dq261214a-eng.htm</span></cite>
+  <div class="title search-snippet-title" title="Breadcrumb Result Title Here">x</div></a>
+  <div class="generic-snippet"><div class="content">breadcrumb snippet text here</div></div>`;
+const crumb = parseResults('', crumbHtml);
+ok('breadcrumb reconstructs direct url, redirect kept',
+  crumb.length === 1 &&
+  crumb[0].url === 'https://www150.example.gc.ca/n1/daily/dq261214a-eng.htm' &&
+  !!crumb[0].redirectUrl?.includes('/go/v1#'),
+  JSON.stringify(crumb));
+ok('breadcrumb with home placeholder refused',
+  breadcrumbUrl('<cite>https:// example.com <span>› home › some page title</span></cite>') === null);
+ok('breadcrumb humanized segment slugified',
+  breadcrumbUrl('<cite>https:// example.com <span>› canada › inflation rate</span></cite>') ===
+  'https://example.com/canada/inflation-rate');
+ok('breadcrumb truncated segment refused',
+  breadcrumbUrl('<cite>https:// example.com <span>› news › long story tit…</span></cite>') === null);
+
+// Redirect parameter decoding, plain and base64url.
+ok('redirect param plain target decoded',
+  decodeRedirectParam('https://engine.example/go?u=https%3A%2F%2Fdest.example%2Fpage') ===
+  'https://dest.example/page');
+const b64 = Buffer.from('https://dest.example/deep/page').toString('base64url');
+ok('redirect param base64url target decoded',
+  decodeRedirectParam(`https://engine.example/go?u=${b64}`) ===
+  'https://dest.example/deep/page');
+ok('redirect param absent gives null',
+  decodeRedirectParam('https://engine.example/go?q=coffee') === null);
+
+// Cloaked fragment normalization for server-side resolution.
+const token = 'A'.repeat(48);
+ok('cloaked fragment normalized to path form',
+  normalizeCloakedRedirect(`https://search.example/go/v1#${token}`) ===
+  `https://search.example/go/v1/${token}?r=1`);
+ok('cloaked path form gains r param',
+  normalizeCloakedRedirect(`https://search.example/go/v1/${token}`) ===
+  `https://search.example/go/v1/${token}?r=1`);
+ok('ordinary url untouched by normalization',
+  normalizeCloakedRedirect('https://example.com/page#section') ===
+  'https://example.com/page#section');
+ok('redirect url detection',
+  isRedirectUrl(`https://search.example/go/v1#${token}`) &&
+  !isRedirectUrl('https://example.com/go/v1/page'));
 
 // Zero results from empty inputs (route caps confidence + warns on this).
 ok('empty inputs give zero results', parseResults('', '').length === 0);

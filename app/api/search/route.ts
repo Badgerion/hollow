@@ -13,8 +13,40 @@ export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from 'next/server';
 import { perceive } from '@/lib/hollow/pipeline';
-import { parseResults } from '@/lib/hollow/search-parse';
+import {
+  parseResults, isRedirectUrl, normalizeCloakedRedirect, type SearchResult,
+} from '@/lib/hollow/search-parse';
+import { resolveRedirectTarget } from '@/lib/hollow/network';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
+
+/**
+ * Resolve cloaked redirect results to direct destinations
+ * server-side. Breadcrumb reconstruction in the parser is a guess
+ * (humanized segments); the redirect's own Location header is the
+ * truth, so a resolved destination outranks the breadcrumb. Bounded
+ * concurrency and per-link timeout: search latency must not become
+ * the sum of twenty redirect hops. Failures keep the parsed URL.
+ */
+async function resolveResultUrls(
+  results: SearchResult[], referer: string,
+): Promise<void> {
+  const queue = results.filter(r => r.redirectUrl || isRedirectUrl(r.url));
+  let next = 0;
+  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+    while (next < queue.length) {
+      const r = queue[next++];
+      const cloaked = r.redirectUrl ?? r.url;
+      const direct = await resolveRedirectTarget(
+        normalizeCloakedRedirect(cloaked), referer,
+      ).catch(() => null);
+      if (direct && !isRedirectUrl(direct)) {
+        r.redirectUrl = cloaked;
+        r.url = direct;
+      }
+    }
+  });
+  await Promise.all(workers);
+}
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
   const verdict = await checkRateLimit(req, 'perceive');
@@ -36,6 +68,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     const result = await perceive({ url: searchUrl, includeDomDelta: true, sessionId });
     const results = parseResults(result.gdgMap, result.domDelta);
+    await resolveResultUrls(results, searchUrl);
     const noResults = results.length === 0;
 
     return NextResponse.json(
@@ -60,7 +93,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
               hint: 'Retry the query, rephrase it, or perceive a known source URL directly. The session holds the results page as perceived.',
             }
           : {
-              hint: 'Click a result with POST /api/act { sessionId, action: { type: "click", elementId } }, or perceive the result url directly.',
+              hint: 'Perceive a result url directly: url is the direct destination, redirectUrl is the cloaked link the map element follows. Clicking elementId also works but may land on a redirect interstitial.',
             }),
         timings: result.timings,
       },
