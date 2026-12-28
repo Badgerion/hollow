@@ -13,6 +13,7 @@
 import { createHash } from 'crypto';
 import { captureSetCookies, cookieHeaderForUrl, sanitizeJar } from './cookies';
 import { urlBlockReason } from './ssrf';
+import { classifyTransportError, NETWORK_REASON_HINTS } from './network';
 import type { ExecutionSettings, StoredCookie } from './types';
 
 export const MAX_DOWNLOAD_BYTES = parseInt(
@@ -235,8 +236,11 @@ export async function fetchDownload(
           ...(cookieHeader ? { Cookie: cookieHeader } : {}),
         },
       });
-    } catch {
-      throw new Error('Download fetch failed');
+    } catch (err) {
+      const reason = classifyTransportError(err);
+      const e = new Error(`Download fetch failed: ${NETWORK_REASON_HINTS[reason]}`) as Error & { reason?: string };
+      e.reason = reason;
+      throw e;
     } finally {
       clearTimeout(timer);
     }

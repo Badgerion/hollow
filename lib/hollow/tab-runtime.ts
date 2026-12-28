@@ -290,6 +290,7 @@ async function captureDownload(
         payload: {
           error: err instanceof Error ? err.message : 'Download fetch failed',
           code: 'download_failed',
+          ...((err as { reason?: string })?.reason ? { reason: (err as { reason?: string }).reason } : {}),
         },
       },
     };

@@ -81,11 +81,43 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 async function assertFetchableUrl(url: string): Promise<void> {
   const reason = await urlBlockReason(url);
   if (reason) {
-    throw new NetworkFetchError('fetch_failed', undefined, reason === 'Invalid URL' ? reason : 'URL not allowed');
+    throw new NetworkFetchError('fetch_failed', undefined, reason === 'Invalid URL' ? reason : 'URL not allowed', undefined, 'invalid_url');
   }
 }
 
 // ─── Structured network errors ────────────────────────────────────────────────
+
+/**
+ * Coarse failure category safe to surface in API responses: it tells the
+ * caller whether retrying could help without leaking resolver text,
+ * addresses, or other transport internals.
+ */
+export type NetworkErrorReason =
+  | 'http' | 'dns' | 'timeout' | 'tls' | 'blocked' | 'connection' | 'redirect' | 'invalid_url' | 'network';
+
+export function classifyTransportError(err: unknown): NetworkErrorReason {
+  const e = err as { name?: string; code?: string; message?: string; cause?: unknown } | null;
+  const cause = (e?.cause ?? {}) as { code?: string; message?: string };
+  const code = String(e?.code ?? cause.code ?? '');
+  const text = `${e?.name ?? ''} ${code} ${e?.message ?? ''} ${cause.message ?? ''}`;
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(text)) return 'dns';
+  if (/AbortError|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|timed? ?out/i.test(text)) return 'timeout';
+  if (/CERT|SSL|TLS|EPROTO|UNABLE_TO_VERIFY|DEPTH_ZERO|SELF_SIGNED/i.test(text)) return 'tls';
+  if (/ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|socket hang up/i.test(text)) return 'connection';
+  return 'network';
+}
+
+export const NETWORK_REASON_HINTS: Record<NetworkErrorReason, string> = {
+  http: 'The site answered with an HTTP error. Retrying the same URL is unlikely to help; check the URL or try another source.',
+  dns: 'The hostname could not be resolved. Check the URL for typos.',
+  timeout: 'The site did not answer in time. A retry may succeed.',
+  tls: 'The TLS handshake failed. The site may require a real browser or reject datacenter clients.',
+  blocked: 'The site blocked the request. Try another source, or a session that already holds cookies for the site.',
+  connection: 'The connection was refused or reset. A retry may succeed; the site may also be rejecting datacenter clients.',
+  redirect: 'The redirect chain could not be followed. Perceive the final URL directly if you know it.',
+  invalid_url: 'The URL was not fetchable. Check it is a public http(s) URL.',
+  network: 'The fetch failed at the network layer. A retry may succeed.',
+};
 
 export class NetworkFetchError extends Error {
   constructor(
@@ -94,6 +126,8 @@ export class NetworkFetchError extends Error {
     message?: string,
     /** Jar after capturing any Set-Cookie seen before the failure. */
     public readonly cookies?: StoredCookie[],
+    public readonly reason: NetworkErrorReason =
+      code === 'waf_block' ? 'blocked' : statusCode !== undefined ? 'http' : 'network',
   ) {
     super(message ?? code);
     this.name = 'NetworkFetchError';
@@ -193,20 +227,20 @@ async function fetchWithCookies(
       if (err instanceof NetworkFetchError) throw err;
       // Generic message: transport detail (addresses, ports, resolver
       // text) stays out of API responses.
-      throw new NetworkFetchError('fetch_failed', undefined, 'Fetch failed', cookies);
+      throw new NetworkFetchError('fetch_failed', undefined, 'Fetch failed', cookies, classifyTransportError(err));
     }
 
     cookies = captureSetCookies(cookies, result.setCookies, currentUrl);
 
     if (REDIRECT_STATUSES.has(result.statusCode) && result.location) {
       if (redirects >= MAX_REDIRECTS) {
-        throw new NetworkFetchError('fetch_failed', result.statusCode, 'Too many redirects', cookies);
+        throw new NetworkFetchError('fetch_failed', result.statusCode, 'Too many redirects', cookies, 'redirect');
       }
       let next: string;
       try {
         next = new URL(result.location, currentUrl).toString();
       } catch {
-        throw new NetworkFetchError('fetch_failed', result.statusCode, 'Invalid redirect location', cookies);
+        throw new NetworkFetchError('fetch_failed', result.statusCode, 'Invalid redirect location', cookies, 'redirect');
       }
       currentUrl = next;
       continue;
@@ -274,7 +308,7 @@ export async function fetchUrl(url: string, jar: StoredCookie[] = [], settings?:
   const cookies = sanitizeJar(jar);
   const literalBlock = urlLiteralBlockReason(url);
   if (literalBlock) {
-    throw new NetworkFetchError('fetch_failed', undefined, literalBlock === 'Invalid URL' ? literalBlock : 'URL not allowed');
+    throw new NetworkFetchError('fetch_failed', undefined, literalBlock === 'Invalid URL' ? literalBlock : 'URL not allowed', undefined, 'invalid_url');
   }
 
   // Attempt got-scraping for proper TLS fingerprinting. It does not honor
@@ -357,8 +391,8 @@ export async function fetchFormSubmission(
         },
         ...(currentMethod === 'POST' && currentBody ? { body: new Uint8Array(currentBody) } : {}),
       });
-    } catch {
-      throw new NetworkFetchError('fetch_failed', undefined, 'Form submission fetch failed', cookies);
+    } catch (err) {
+      throw new NetworkFetchError('fetch_failed', undefined, 'Form submission fetch failed', cookies, classifyTransportError(err));
     } finally {
       clearTimeout(timer);
     }
@@ -370,13 +404,13 @@ export async function fetchFormSubmission(
 
     if (REDIRECT_STATUSES.has(res.status) && res.headers.get('location')) {
       if (redirects >= MAX_REDIRECTS) {
-        throw new NetworkFetchError('fetch_failed', res.status, 'Too many redirects', cookies);
+        throw new NetworkFetchError('fetch_failed', res.status, 'Too many redirects', cookies, 'redirect');
       }
       let next: string;
       try {
         next = new URL(res.headers.get('location')!, currentUrl).toString();
       } catch {
-        throw new NetworkFetchError('fetch_failed', res.status, 'Invalid redirect location', cookies);
+        throw new NetworkFetchError('fetch_failed', res.status, 'Invalid redirect location', cookies, 'redirect');
       }
       if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
         currentMethod = 'GET';

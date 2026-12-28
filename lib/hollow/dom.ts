@@ -118,9 +118,30 @@ export interface BuildDOMOptions {
   disableJavaScriptEvaluation?: boolean;
 }
 
-/** Count actionable elements in raw HTML without parsing it. */
+/**
+ * Count actionable elements in raw HTML without parsing it.
+ *
+ * Only body markup counts. Tag-shaped text inside scripts, styles,
+ * templates, noscript blocks, comments, and head metadata is not
+ * rendered structure: SPA shells embed their data payload (job
+ * descriptions, CMS content) as JSON in an inline script, and the
+ * links inside that payload used to make an empty spinner shell
+ * look SSR-rich. That classification disabled external bundle
+ * loading, so the app that would have rendered the page never ran
+ * and the map came back blank.
+ */
 export function countSsrActionable(html: string): number {
-  return (html.match(/<(a|button|input|select|textarea)[\s>]/gi) ?? []).length;
+  let markup = html;
+  const body = markup.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
+  if (body) markup = body[1];
+  markup = markup
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, ' ')
+    .replace(/<template\b[^>]*>[\s\S]*?<\/template\s*>/gi, ' ')
+    .replace(/<textarea\b[^>]*>[\s\S]*?<\/textarea\s*>/gi, '<textarea>');
+  return (markup.match(/<(a|button|input|select|textarea)[\s>]/gi) ?? []).length;
 }
 
 /** SSR structure rich enough that external bundles add risk, not content. */
@@ -252,6 +273,25 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         (val: T)  => Promise.resolve(fn()).then(() => val),
         (err: unknown) => Promise.resolve(fn()).then(() => { throw err; })
       );
+    };
+  }
+
+  // MessageChannel — missing in Happy DOM. React's scheduler and
+  // other render queues post through it; without it they throw
+  // "MessageChannel is not defined" partway through mounting (seen
+  // on application forms) or fall back to slow timers. Node's
+  // implementation is spec-shaped; unref the ports so a channel a
+  // page leaves open never holds the invocation alive.
+  if (!win.MessageChannel && typeof MessageChannel !== 'undefined') {
+    const HostMessageChannel = MessageChannel;
+    win.MessageChannel = class HollowMessageChannel extends HostMessageChannel {
+      constructor() {
+        super();
+        const p1 = this.port1 as unknown as { unref?: () => void };
+        const p2 = this.port2 as unknown as { unref?: () => void };
+        p1.unref?.();
+        p2.unref?.();
+      }
     };
   }
 
@@ -442,6 +482,10 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // semantics (CORS, FormData encoding) stay browser-like.
   const networkRequests: NetworkRequestRecord[] = [];
   const fileChoosers: FileChooserRecord[] = [];
+  // Classic external scripts a loader inserts after a manifest fetch
+  // are pending work settle must wait for, like module entries.
+  // Fetch/XHR records do not cover script loads.
+  const pendingClassicScripts = new Set<object>();
   // File chooser interception. A click that activates a file input
   // opens a chooser in a real browser; hollow records it instead of
   // blocking, and the tab layer turns it into a pending chooser the
@@ -543,13 +587,16 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         }
         try {
           const response = await originalFetch(input as never, nextInit as never);
-          record.status = response.status;
-          record.ok = response.status >= 200 && response.status < 300;
           try {
             // Happy DOM clone() shares the body stream: reading a
             // clone starves page JS. Buffer once and hand the page a
-            // reconstructed response with the same bytes.
+            // reconstructed response with the same bytes. The record
+            // stays pending (no status) until the body is buffered:
+            // settle reads pending network work from these records,
+            // and headers alone do not mean the page has its data.
             const buffer = await response.arrayBuffer();
+            record.status = response.status;
+            record.ok = response.status >= 200 && response.status < 300;
             const preview = new TextDecoder().decode(buffer.slice(0, 500));
             record.responsePreview = preview;
             record.uploadSessionId ??= extractUploadSessionId(absolute, headers, preview);
@@ -559,7 +606,11 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
               statusText: response.statusText,
               headers: response.headers as never,
             });
-          } catch { return response; }
+          } catch {
+            record.status = response.status;
+            record.ok = response.status >= 200 && response.status < 300;
+            return response;
+          }
         } catch (err) {
           record.error = err instanceof Error ? err.message : 'Fetch failed';
           throw err;
@@ -722,7 +773,31 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         const existing = script.getAttribute?.('data-hollow-module');
         const kind = existing ?? (type === 'module' ? 'module'
           : type === 'importmap' ? 'importmap' : null);
-        if (!kind || !script.setAttribute) continue;
+        if (!kind) {
+          // Classic external script inserted directly (the loader
+          // pattern with a classic bundle): pending until it loads
+          // or errors, so settle does not serialize the shell while
+          // the bundle is still in flight. Scripts nested in an
+          // inserted subtree are not tracked: innerHTML scripts do
+          // not execute and would never fire load.
+          const src = script.getAttribute?.('src');
+          const scriptEl = script as unknown as {
+            addEventListener?: (t: string, fn: () => void) => void;
+          };
+          if (script === el && src && scriptEl.addEventListener &&
+              !pendingClassicScripts.has(script as object)) {
+            pendingClassicScripts.add(script as object);
+            const done = () => pendingClassicScripts.delete(script as object);
+            scriptEl.addEventListener('load', done);
+            scriptEl.addEventListener('error', done);
+          }
+          continue;
+        }
+        if (!script.setAttribute) continue;
+        // One element can reach this handler twice (append() routes
+        // through appendChild in some DOMs): schedule it once.
+        if (script.getAttribute?.('data-hollow-scheduled')) continue;
+        script.setAttribute('data-hollow-scheduled', '1');
         script.setAttribute('data-hollow-module', kind);
         script.setAttribute('type', 'text/hollow-inert');
         // Move src aside: the DOM runtime may still try to load a
@@ -748,6 +823,23 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // Restore checkpoint overlay state (indeterminate, scroll, focus)
   // that attributes cannot express. No-op on fresh fetched HTML.
   restoreSerializedState(window.document);
+  // Selectedness restore: the DOM runtime's parser can ignore the
+  // `selected` attribute when an empty-value placeholder option
+  // precedes it, and serialization would then sync the attribute to
+  // the wrong property. The attribute is author/checkpoint truth:
+  // apply it to the property after parsing (last selected wins,
+  // matching browser parse behavior).
+  try {
+    for (const sel of Array.from(window.document.querySelectorAll('select')) as unknown as Array<{
+      options?: ArrayLike<{ hasAttribute: (n: string) => boolean; selected: boolean }>;
+      selectedIndex: number;
+    }>) {
+      const opts = sel.options ? Array.from(sel.options) : [];
+      let idx = -1;
+      opts.forEach((o, i) => { if (o.hasAttribute('selected')) idx = i; });
+      if (idx >= 0 && sel.selectedIndex !== idx) sel.selectedIndex = idx;
+    }
+  } catch { /* best effort */ }
   if (moduleRuntime) {
     // Static module entries are deferred: execute after parsing, in
     // document order. Import maps register before any module runs.
@@ -784,65 +876,155 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   const parseMs = Date.now() - parseStart;
 
   // Wait for microtasks, timers, and pending scripts to settle, but stop
-  // as soon as waiting stops buying content:
-  // - cap: 1.5s on SSR-rich pages (structure already present), 3s otherwise
-  //   (a JS-rendered shell may still be building its DOM).
-  // - quiet: actionable count stable across 3 polls (300ms) after a minimum
-  //   settle window means rendering has finished or stalled.
-  // - wipe: hydration destroying SSR content (BBC) is detected early so the
-  //   pipeline can fall back to text extraction without burning the cap.
+  // as soon as waiting stops buying content. The poll below is the only
+  // authority: it used to race waitUntilComplete, which resolves when
+  // the DOM runtime has no tasks it tracks even while a page fetch or
+  // a loader-inserted bundle is still in flight, serializing shells.
+  // - cap: 1.5s on SSR-rich pages (structure already present), 3s
+  //   otherwise, 12s when module work is pending or a sparse shell
+  //   still has boot work in flight (loader pattern: an inline script
+  //   fetches a manifest, then inserts the bundle that renders).
+  // - quiet: DOM signature (actionable, element count, text length)
+  //   unchanged for 300ms, plus 400ms since tracked work last
+  //   finished, so a render scheduled just after its data lands is
+  //   not cut off.
+  // - pending work blocks settling: module entries and dynamic
+  //   imports, loader-inserted classic scripts, and fetch/XHR that
+  //   could still be carrying page data (same-origin always; any
+  //   origin while the DOM is sparse or not yet rich). Cross-origin
+  //   beacons on a rich page do not hold the map hostage.
+  // - sparse shell: near-empty DOM with DOM-runtime tasks (timers)
+  //   still pending gets a grace window for delayed renders.
+  // - wipe: hydration destroying SSR content (BBC) is detected early
+  //   so the pipeline can fall back to text extraction, but only when
+  //   no tracked work could still remount the page.
   const hasModuleScripts = /data-hollow-module="module"/.test(html);
-  let JS_EXECUTION_TIMEOUT = hasModuleScripts
+  // A module script on an SSR-rich page does not earn the long cap:
+  // structure is already present and external bundles are skipped,
+  // so an inline module or text churn must not hold the map.
+  let JS_EXECUTION_TIMEOUT = hasModuleScripts && !(ssrRich && mode !== 'full')
     ? 12_000
     : ssrRich && mode !== 'full' ? 1_500 : 3_000;
   const MIN_SETTLE_MS = ssrRich && mode !== 'full' ? 300 : 600;
+  const LONG_CAP_MS = 12_000;
+  const SPARSE_TIMER_GRACE_MS = 2_500;
   let jsExecutionTimedOut = false;
   const waitStart = Date.now();
+  let pageOrigin = '';
+  try { pageOrigin = new URL(url).origin; } catch { /* keep empty */ }
 
-  const countDomActionable = (): number => {
+  // DOM-runtime task completion is one signal among several, never
+  // a race winner.
+  let happyDone = false;
+  window.happyDOM.waitUntilComplete().then(
+    () => { happyDone = true; },
+    (err: unknown) => {
+      happyDone = true;
+      vitality.capture(err instanceof Error ? err.message : String(err));
+    },
+  );
+
+  const domSignature = (): { actionable: number; signature: string; sparse: boolean } => {
     try {
-      return window.document.querySelectorAll('a, button, input, select, textarea').length;
+      const doc = window.document;
+      const actionable =
+        doc.querySelectorAll('a, button, input, select, textarea').length;
+      const elements = doc.querySelectorAll('*').length;
+      const body = doc.body as unknown as {
+        innerText?: string; textContent?: string | null;
+      } | null;
+      const visibleText = (body?.innerText ?? body?.textContent ?? '').trim();
+      return {
+        actionable,
+        signature: `${actionable}|${elements}|${visibleText.length}`,
+        sparse: actionable < 5 && visibleText.length < 200,
+      };
     } catch {
-      return 0;
+      return { actionable: 0, signature: '0|0|0', sparse: true };
     }
   };
 
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   const settlePromise = new Promise<void>((resolve) => {
-    let lastCount = -1;
-    let stablePolls = 0;
+    let lastSignature = '';
+    let lastSignatureChangeAt = waitStart;
+    let lastActionable = -1;
+    let lastActionableChangeAt = waitStart;
+    let lastWorkEndAt = waitStart;
+    let workSeen = false;
+    let wasPending = false;
     const poll = () => {
-      const elapsed = Date.now() - waitStart;
-      const count = countDomActionable();
-      if (ssrRich && elapsed >= 300 && count < Math.max(2, ssrActionable * 0.1)) {
+      const now = Date.now();
+      const elapsed = now - waitStart;
+      const { actionable: count, signature, sparse } = domSignature();
+      if (signature !== lastSignature) {
+        lastSignature = signature;
+        lastSignatureChangeAt = now;
+      }
+      if (count !== lastActionable) {
+        lastActionable = count;
+        lastActionableChangeAt = now;
+      }
+      const modulePending = (moduleRuntime?.pendingCount ?? 0) > 0;
+      const classicPending = pendingClassicScripts.size > 0;
+      const pendingNetwork = networkRequests.filter(
+        r => r.status === undefined && !r.error);
+      const isSameOrigin = (r: NetworkRequestRecord): boolean => {
+        try { return new URL(r.url).origin === pageOrigin; }
+        catch { return false; }
+      };
+      const isBootOrSameOrigin = (r: NetworkRequestRecord): boolean =>
+        r.at - waitStart < 1_000 || isSameOrigin(r);
+      const blockingNetwork = pendingNetwork.some(r =>
+        sparse || count < SSR_RICH_ACTIONABLE || isSameOrigin(r));
+      const pendingWork = modulePending || classicPending || blockingNetwork;
+      if (pendingWork) workSeen = true;
+      if (wasPending && !pendingWork) lastWorkEndAt = now;
+      wasPending = pendingWork;
+
+      // Loader pattern and sparse shells earn the long cap while
+      // boot work is in flight; the initial HTML may carry no module
+      // script at all, so the short cap would cut the boot off.
+      // SSR-rich pages keep their short cap (see above).
+      if (!ssrRich && (modulePending ||
+          (sparse && (classicPending ||
+            pendingNetwork.some(isBootOrSameOrigin))))) {
+        JS_EXECUTION_TIMEOUT = Math.max(JS_EXECUTION_TIMEOUT, LONG_CAP_MS);
+      }
+
+      if (ssrRich && elapsed >= 300 &&
+          count < Math.max(2, ssrActionable * 0.1) &&
+          !modulePending && !classicPending &&
+          !pendingNetwork.some(isBootOrSameOrigin)) {
         console.log(`[hollow/dom] hydration wipe detected at ${elapsed}ms (SSR ${ssrActionable} actionable, DOM ${count}), stopping JS wait`);
         resolve();
         return;
       }
-      const pendingWork = (moduleRuntime?.pendingCount ?? 0) > 0 ||
-        networkRequests.some(r => r.status === undefined && !r.error);
-      // Loader pattern: a classic inline script fetches a manifest,
-      // then inserts a module bundle. The initial HTML has no module
-      // script, so the short cap would cut the boot off. Pending
-      // module work, or pending network on an empty shell, earns the
-      // long cap.
-      if ((moduleRuntime?.pendingCount ?? 0) > 0 ||
-          (pendingWork && count < 2 && !ssrRich)) {
-        JS_EXECUTION_TIMEOUT = Math.max(JS_EXECUTION_TIMEOUT, 12_000);
+
+      // Rich pages churn text and ad slots constantly; only the
+      // actionable structure has to quiet down there. Sparse shells
+      // track the full signature so a text-only render counts.
+      const quietMs = sparse
+        ? now - lastSignatureChangeAt
+        : now - lastActionableChangeAt;
+      if (process.env.HOLLOW_DEBUG_SETTLE === '1' &&
+          (elapsed < 200 || elapsed % 1_000 < 100)) {
+        console.log(`[hollow/dom] settle t=${elapsed}ms count=${count} sparse=${sparse} ` +
+          `module=${modulePending} classic=${classicPending} net=${pendingNetwork.length} ` +
+          `blockingNet=${blockingNetwork} quiet=${quietMs} happyDone=${happyDone} cap=${JS_EXECUTION_TIMEOUT}`);
       }
-      if (pendingWork && elapsed < JS_EXECUTION_TIMEOUT) {
-        stablePolls = 0;
-        lastCount = count;
-        pollTimer = setTimeout(poll, 100);
-        return;
-      }
-      if (count === lastCount) stablePolls++;
-      else { stablePolls = 0; lastCount = count; }
-      if (elapsed >= MIN_SETTLE_MS && stablePolls >= 3) {
+      const sinceWorkMs = workSeen ? now - lastWorkEndAt : Number.POSITIVE_INFINITY;
+      // A boot fetch that already errored means the app is dead, not
+      // delayed: do not burn the grace window on it.
+      const timerGracePending = sparse && !happyDone &&
+        elapsed < SPARSE_TIMER_GRACE_MS &&
+        !networkRequests.some(r => r.error);
+      if (!pendingWork && !timerGracePending &&
+          elapsed >= MIN_SETTLE_MS && quietMs >= 300 && sinceWorkMs >= 400) {
         resolve();
         return;
       }
-      if (elapsed >= JS_EXECUTION_TIMEOUT) {
+      if (elapsed >= JS_EXECUTION_TIMEOUT && !timerGracePending) {
         jsExecutionTimedOut = true;
         console.log(`[hollow/dom] JS settle cap ${JS_EXECUTION_TIMEOUT}ms reached, proceeding with current DOM`);
         resolve();
@@ -854,18 +1036,12 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   });
 
   try {
-    await Promise.race([
-      Promise.all([
-        window.happyDOM.waitUntilComplete(),
-        moduleRuntime ? moduleRuntime.waitForModules(12_000) : Promise.resolve(),
-      ]),
-      settlePromise,
-    ]);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    vitality.capture(message);
+    await settlePromise;
   } finally {
     if (pollTimer !== undefined) clearTimeout(pollTimer);
+  }
+  if (process.env.HOLLOW_DEBUG_SETTLE === '1') {
+    console.log(`[hollow/dom] settle resolved at ${Date.now() - waitStart}ms`);
   }
   // IndexedDB callbacks run on host timers Happy DOM cannot see;
   // drain them (bounded, no-op when unused) so DOM updates driven
@@ -930,7 +1106,7 @@ export function getVisibleText(el: Element, includeDescendants = false): string 
   // so for those the full descendant text is the label. Containers keep
   // direct text only: their subtree text is huge and never rendered.
   if (includeDescendants) {
-    return (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    return (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 240);
   }
   // Walk text nodes directly inside this element (not children)
   let text = '';
@@ -939,5 +1115,5 @@ export function getVisibleText(el: Element, includeDescendants = false): string 
       text += (node as Text).textContent ?? '';
     }
   }
-  return text.trim().replace(/\s+/g, ' ').slice(0, 80);
+  return text.trim().replace(/\s+/g, ' ').slice(0, 240);
 }

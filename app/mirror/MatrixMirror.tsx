@@ -435,7 +435,8 @@ function stashResult(url: string, r: PerceiveResult): void {
 
 async function callPerceive(input: string, sessionId?: string, refresh = false): Promise<PerceiveResult> {
   const url = normalizeNavInput(input) ?? input.trim();
-  const body: Record<string, unknown> = { url };
+  // Mirror renders the Ghost DOM from domDelta, which is opt-in.
+  const body: Record<string, unknown> = { url, includeDomDelta: true };
   if (sessionId) body.sessionId = sessionId;
   if (refresh) body.refresh = true;
   const res = await fetch('/api/perceive', {
@@ -451,7 +452,7 @@ async function callPerceive(input: string, sessionId?: string, refresh = false):
 async function callAct(sessionId: string, action: { type: string; elementId?: number; url?: string; value?: string }): Promise<PerceiveResult> {
   const res = await fetch('/api/act', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, action }),
+    body: JSON.stringify({ sessionId, action, includeDomDelta: true }),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);

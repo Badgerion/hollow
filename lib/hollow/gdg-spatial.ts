@@ -30,7 +30,28 @@ const VIEWPORT_HEIGHT = parseInt(process.env.HOLLOW_VIEWPORT_HEIGHT ?? '800', 10
 
 let nextId = 1;
 let leafTextLines = 0;
+let leafTextChars = 0;
 const MAX_LEAF_TEXT_LINES = 60;
+// Leaf text was cut at 80 chars by getVisibleText, mid-sentence on
+// every paragraph. Render up to 240 chars per leaf from the element's
+// own text, bounded by a total budget so text-heavy pages stay sane.
+const MAX_LEAF_TEXT_CHARS_PER_LINE = 240;
+const MAX_LEAF_TEXT_CHARS_TOTAL = 12_000;
+
+/**
+ * A box with zero height spanning the viewport (or all zeros) is not a
+ * measurement, it is layout giving up on that element. Printing
+ * x:0 y:0 w:1280 h:0 for every element claims spatial knowledge that
+ * does not exist; omit the coordinates instead.
+ */
+export function isDegenerateBox(
+  box: { x: number; y: number; width: number; height: number },
+  viewportWidth = VIEWPORT_WIDTH
+): boolean {
+  if (box.width === 0 && box.height === 0) return true;
+  if (box.height === 0 && box.width >= viewportWidth * 0.9) return true;
+  return false;
+}
 
 export function buildElementTree(
   el: Element,
@@ -195,6 +216,11 @@ function renderElement(el: ElementLayout, indent: string, lines: string[], struc
       if (el.gridRow !== undefined && el.gridRow > 1) {
         parts[parts.length - 1] += `  row:${el.gridRow}`;
       }
+    } else if (isDegenerateBox(el)) {
+      // Degenerate geometry: no fake coordinates. Links keep their href
+      // so the line still carries the one fact that is known exactly.
+      const label = actionableLabel(el);
+      parts.push(`${indent}${label}${el.href ? `  href:${el.href}` : ''}  [coords unavailable]`);
     } else {
       // Flex/block items: show x, y, w, h
       const label = actionableLabel(el);
@@ -287,9 +313,17 @@ function renderTree(el: ElementLayout, indent: string, lines: string[], structur
   // lives in exactly these leaves. Emit capped, so token cost stays
   // bounded on text-heavy pages.
   if (el.children.length === 0 && el.text && el.text.length >= 2 &&
-      LEAF_TEXT_TAGS.has(el.tag) && leafTextLines < MAX_LEAF_TEXT_LINES) {
+      LEAF_TEXT_TAGS.has(el.tag) && leafTextLines < MAX_LEAF_TEXT_LINES &&
+      leafTextChars < MAX_LEAF_TEXT_CHARS_TOTAL) {
+    // el.text is capped at 80 chars upstream (dom.ts getVisibleText);
+    // the leaf's own textContent carries the full sentence.
+    const full = ((el.element as { textContent?: string } | undefined)?.textContent ?? el.text)
+      .replace(/\s+/g, ' ').trim();
+    const budget = Math.min(MAX_LEAF_TEXT_CHARS_PER_LINE, MAX_LEAF_TEXT_CHARS_TOTAL - leafTextChars);
+    const text = (full.length >= 2 ? full : el.text).slice(0, budget).replace(/"/g, "'");
     leafTextLines++;
-    lines.push(`${indent}${el.tag} "${el.text}"`);
+    leafTextChars += text.length;
+    lines.push(`${indent}${el.tag} "${text}"`);
     return;
   }
   renderContainer(el, indent, lines, structureOnly, pruned);
@@ -363,6 +397,7 @@ export function generateGDGSpatial(
   // Reset ID counter per call
   nextId = 1;
   leafTextLines = 0;
+  leafTextChars = 0;
 
   const elements = new Map<number, ElementLayout>();
   const roots: ElementLayout[] = [];

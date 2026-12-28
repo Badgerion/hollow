@@ -17,7 +17,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { join } from 'path';
 import { Worker, isMainThread } from 'worker_threads';
-import { fetchUrl, NetworkFetchError } from './network';
+import { fetchUrl, NetworkFetchError, NETWORK_REASON_HINTS } from './network';
 import { tryMobileAPIBypass, tryCacheBypass, isReadOnlyUrl, shouldTryCacheFirst, isConsentWall, isFastRouteCandidate, fetchFastRoute } from './router';
 import type { FastRouteRaw } from './router';
 import { buildDOM, getVisibleText, getActionType } from './dom';
@@ -27,7 +27,7 @@ import { serializeDocument } from './serialize';
 import { calculateLayout, applyGridLayout } from './yoga-layout';
 import { generateGDGSpatial } from './gdg-spatial';
 import { findFiberRoots, traverseFiber, generateVDOMMap } from './vdom';
-import { scoreConfidence } from './confidence';
+import { scoreConfidence, applyContentCap } from './confidence';
 import { detectChallenge } from './challenge';
 import { loadSession, saveSession, newSession, bumpSession, assertExpectedVersion } from './session';
 import { getStateProvider } from './state-provider';
@@ -82,6 +82,19 @@ function isTextHeavyPage(html: string, url: string): boolean {
   const hasFormFields = /<form[\s>]/i.test(html) &&
     (/<(select|textarea)[\s>]/i.test(html) ||
      /<input\b(?![^>]*\btype\s*=\s*["']?hidden\b)[^>]*>/i.test(html));
+
+  // App shell: large HTML that is mostly inline data/scripts with a
+  // near-empty body (spinner + root div) must execute, not text-extract.
+  // Text tier on a shell yields a confident empty map.
+  const bodyText = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const isAppShell = scriptCount >= 1 && bodyText.length < 1000 &&
+    /<div[^>]+id=["'](root|app|__next)["']/i.test(html);
+  if (isAppShell && !isKnownTextSite) return false;
 
   return isKnownTextSite || (isLarge && isLowJS && !hasFormFields);
 }
@@ -236,6 +249,25 @@ function originOf(url: string | undefined): string | null {
 
 // ─── Timing helpers ──────────────────────────────────────────────────────────
 
+/** fetch_failed/waf payload with a coarse reason category and recovery hint. */
+function networkErrorPayload(fetchErr: NetworkFetchError) {
+  const isWAF = fetchErr.code === 'waf_block';
+  const message = isWAF
+    ? 'WAF blocked the request'
+    : fetchErr.statusCode !== undefined
+      ? `Site returned HTTP ${fetchErr.statusCode}`
+      : fetchErr.message;
+  return {
+    error: isWAF ? 'waf_block' : 'fetch_failed',
+    ...(fetchErr.statusCode !== undefined ? { status: fetchErr.statusCode } : {}),
+    reason: fetchErr.reason,
+    message,
+    hint: NETWORK_REASON_HINTS[fetchErr.reason],
+    tier: 'partial' as const,
+    ...(isWAF ? { route: 'pwa_relay_candidate' } : {}),
+  };
+}
+
 function fmtTimings(t: PipelineTimings): string {
   return `Pipeline: fetch ${t.fetch}ms | dom ${t.happydom}ms (parse ${t.parse ?? 0}ms, jsWait ${t.jsWait ?? 0}ms) | layout ${t.yoga}ms | gdg ${t.gdg}ms | session ${t.session ?? 0}ms | total ${t.total}ms`;
 }
@@ -273,10 +305,17 @@ async function processCachedHtml(
     ? generateTextTierGDG(cacheResult.html, finalUrl)
     : null;
   const useText = !!cText && cText.actionableCount > 0;
-  const gdgMap = cacheHeader + (useText
+  const rawMap = cacheHeader + (useText
     ? '[Note: spatial map empty, showing text extraction of cached HTML]\n\n' + cText!.gdgMap
     : cGdg.map);
-  const confidence = useText ? 0.60 : 0.70;
+  const capped = applyContentCap(useText ? 0.60 : 0.70, cDeductions, {
+    actionableCount: useText ? cText!.actionableCount : cGdg.actionableCount,
+    mapChars: rawMap.length,
+  });
+  const confidence = capped.score;
+  const gdgMap = capped.capReason
+    ? `[Confidence capped: ${capped.capReason}.]\n\n` + rawMap
+    : rawMap;
 
   cWin.happyDOM.close();
 
@@ -299,7 +338,7 @@ async function processCachedHtml(
     gdgMap, html: cacheResult.html, confidence, tier: 'cache',
     elementCount: cLayoutMap.size, actionableCount: useText ? cText!.actionableCount : cGdg.actionableCount,
     tokenEstimate: useText ? cText!.tokenEstimate : cGdg.tokenEstimate, jsErrors: cVit.getErrors(),
-    deductions: cDeductions,
+    deductions: capped.deductions,
   };
 }
 
@@ -342,7 +381,10 @@ async function perceiveInWorker(req: PerceiveRequest): Promise<HollowPerceiveRes
 }
 
 export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceiveResult> {
-  const dd = (h: string) => (req.includeDomDelta === false ? '' : h);
+  // domDelta is opt-in: full HTML beside the map is ~5x the tokens and
+  // callers who did not ask for it should not pay for it. Internal
+  // callers that need it (search parsing, Mirror) pass true explicitly.
+  const dd = (h: string) => (req.includeDomDelta === true ? h : '');
   // Strip optional sess: prefix — internal IDs are bare UUIDs; prefix is external-only
   const sessionId = req.sessionId ? req.sessionId.replace(/^sess:/, '') : uuidv4();
   const emit = getEmitter();
@@ -524,6 +566,9 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         // Mobile API: confidence is always 1.0 — use immediately
         if (raw.kind === 'mobile-api') {
           const mr = raw.mobileResult;
+          const cappedMobile = applyContentCap(1.0, [], {
+            actionableCount: 0, mapChars: mr.gdgMap.length,
+          });
           timings.fetch = raceMs;
           timings.total = Date.now() - pipelineStart;
           emit.emitLog(sessionId, 'SYS', `Race winner: mobile-api (${mr.domain}) in ${raceMs}ms`);
@@ -532,7 +577,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
             ...newSession(sessionId, req.url!, ''),
             version: priorSession?.version ?? 0,
             gdgMap: mr.gdgMap,
-            confidence: 1.0,
+            confidence: cappedMobile.score,
             tier: 'mobile-api',
             tokenEstimate: mr.tokenEstimate,
             timings,
@@ -540,13 +585,13 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           };
           await step('8-session-save', () => persistSession(sessionState));
           emit.emit(sessionId, 'dom_delta', { html: '', url: req.url! });
-          emit.emit(sessionId, 'gdg_map', { map: mr.gdgMap, confidence: 1.0, tier: 'mobile-api', actionableCount: 0, tokenEstimate: mr.tokenEstimate, timestamp: ts });
-          emit.emit(sessionId, 'confidence', { score: 1.0, tier: 'mobile-api', deductions: [], timestamp: ts });
+          emit.emit(sessionId, 'gdg_map', { map: mr.gdgMap, confidence: cappedMobile.score, tier: 'mobile-api', actionableCount: 0, tokenEstimate: mr.tokenEstimate, timestamp: ts });
+          emit.emit(sessionId, 'confidence', { score: cappedMobile.score, tier: 'mobile-api', deductions: cappedMobile.deductions, timestamp: ts });
           emit.emit(sessionId, 'log_entry', { tag: 'GDG', message: `Mobile API bypass: ${mr.domain}. Tier: mobile-api.`, timestamp: ts });
           emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
           emit.emit(sessionId, 'tier', { tier: 'mobile-api' });
           console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=mobile-api domain=${mr.domain} raceMs=${raceMs}`);
-          return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: mr.gdgMap, domDelta: '', confidence: 1.0, confidenceDeductions: [], jsErrors: [], tier: 'mobile-api', elementCount: 0, actionableCount: 0, tokenEstimate: mr.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
+          return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: mr.gdgMap, domDelta: '', confidence: cappedMobile.score, confidenceDeductions: cappedMobile.deductions, jsErrors: [], tier: 'mobile-api', elementCount: 0, actionableCount: 0, tokenEstimate: mr.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
         }
 
         // Cache: confidence 0.70 — use if above threshold; keep as WAF fallback otherwise
@@ -624,10 +669,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         // No fallback — propagate the error (WAF block, HTTP error, etc.)
         await preserveJarOnFetchError(fetchErr);
         if (fetchErr instanceof NetworkFetchError) {
-          const isWAF = fetchErr.code === 'waf_block';
-          const payload = isWAF
-            ? { error: 'waf_block', message: 'WAF blocked the request', tier: 'partial' as const, route: 'pwa_relay_candidate' }
-            : { error: 'fetch_failed', status: fetchErr.statusCode, message: fetchErr.statusCode !== undefined ? `Site returned HTTP ${fetchErr.statusCode}` : fetchErr.message, tier: 'partial' as const };
+          const payload = networkErrorPayload(fetchErr);
           emit.emit(sessionId, 'log_entry', { tag: 'ERR', message: payload.message, timestamp: now() });
           emit.emit(sessionId, 'tier', { tier: 'partial' });
           const wrapped = new Error(payload.message) as Error & { hollowNetworkPayload: typeof payload };
@@ -650,10 +692,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       } catch (fetchErr) {
         await preserveJarOnFetchError(fetchErr);
         if (fetchErr instanceof NetworkFetchError) {
-          const isWAF = fetchErr.code === 'waf_block';
-          const payload = isWAF
-            ? { error: 'waf_block', message: 'WAF blocked the request', tier: 'partial' as const, route: 'pwa_relay_candidate' }
-            : { error: 'fetch_failed', status: fetchErr.statusCode, message: fetchErr.statusCode !== undefined ? `Site returned HTTP ${fetchErr.statusCode}` : fetchErr.message, tier: 'partial' as const };
+          const payload = networkErrorPayload(fetchErr);
           emit.emit(sessionId, 'log_entry', { tag: 'ERR', message: payload.message, timestamp: now() });
           emit.emit(sessionId, 'tier', { tier: 'partial' });
           const wrapped = new Error(payload.message) as Error & { hollowNetworkPayload: typeof payload };
@@ -694,11 +733,17 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     emit.emitLog(sessionId, 'SYS', 'Text-heavy page detected — using fast text extraction (no layout engine)');
 
     const textResult = generateTextTierGDG(html, finalUrl);
-    const confidence = challenge.challenge ? 0.15 : 0.95;
     const tier = 'text' as const;
-    const textDeductions = challenge.challenge
-      ? [{ reason: challenge.reason!, amount: 0.80 }]
-      : [];
+    const cappedText = applyContentCap(
+      challenge.challenge ? 0.15 : 0.95,
+      challenge.challenge ? [{ reason: challenge.reason!, amount: 0.80 }] : [],
+      { actionableCount: textResult.actionableCount, mapChars: textResult.gdgMap.length }
+    );
+    const confidence = cappedText.score;
+    const textDeductions = cappedText.deductions;
+    if (cappedText.capReason) {
+      textResult.gdgMap = `[Confidence capped: ${cappedText.capReason}.]\n\n` + textResult.gdgMap;
+    }
     if (challenge.challenge) {
       textResult.gdgMap = `[Challenge page: ${challenge.reason}. This map is the challenge, not the requested content.]\n\n` + textResult.gdgMap;
     }
@@ -766,7 +811,11 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       cookies: jar, storage: injectStorage, settings: req.settings,
       // Checkpoint HTML is already post-JS: re-running its scripts
       // remounts SPAs and wipes action-produced state from the map.
-      disableJavaScriptEvaluation: req.htmlIsCheckpoint === true,
+      // A resumed session's stored HTML is the same checkpoint, so it
+      // gets the same treatment; otherwise resume recomputes the map
+      // (and confidence) under different rules than the act that
+      // produced the checkpoint, and the score jumps unexplained.
+      disableJavaScriptEvaluation: req.htmlIsCheckpoint === true || !!existingSession,
     })
   );
   // Cookies page scripts set via document.cookie join the jar.
@@ -846,9 +895,15 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     if (vdomResult) {
       console.log(`[hollow/pipeline] 2b-vdom-hijack: nodes=${vdomResult.nodeCount} actionable=${vdomResult.actionableCount}`);
 
-      const confidence = 0.85;
       const tier = 'vdom' as const;
-      const deductions: import('./types').ConfidenceDeduction[] = [];
+      const cappedVdom = applyContentCap(challenge.challenge ? 0.15 : 0.85,
+        challenge.challenge ? [{ reason: challenge.reason!, amount: 0.80 }] : [],
+        { actionableCount: vdomResult.actionableCount, mapChars: vdomResult.gdgMap.length });
+      const confidence = cappedVdom.score;
+      const deductions = cappedVdom.deductions;
+      if (cappedVdom.capReason) {
+        vdomResult.gdgMap = `[Confidence capped: ${cappedVdom.capReason}.]\n\n` + vdomResult.gdgMap;
+      }
 
       const liveHtml = serializeDocument(document, html);
 
@@ -899,6 +954,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         domDelta: dd(liveHtml),
         confidence,
         confidenceDeductions: deductions,
+        challenge: challenge.challenge ? { provider: challenge.provider, reason: challenge.reason } : undefined,
         jsErrors,
         tier,
         elementCount: vdomResult.nodeCount,
@@ -1028,11 +1084,20 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     };
   }
 
-  const { score, deductions, tier: scoredTier } = await step('7-confidence', () =>
+  const scored = await step('7-confidence', () =>
     Promise.resolve(scoreConfidence(layoutDeductions, jsErrors))
   );
-  const tier = usedTextFallback ? 'text' as const : scoredTier;
-  const confidence = Math.round(score * 100) / 100;
+  const cappedSpatial = applyContentCap(scored.score, scored.deductions, {
+    actionableCount: gdg.actionableCount,
+    mapChars: gdg.map.length,
+  });
+  const deductions = cappedSpatial.deductions;
+  if (cappedSpatial.capReason) {
+    gdg = { ...gdg, map: `[Confidence capped: ${cappedSpatial.capReason}.]\n\n` + gdg.map };
+  }
+  const tier = usedTextFallback ? 'text' as const
+    : cappedSpatial.score >= 0.8 ? scored.tier : 'partial' as const;
+  const confidence = Math.round(cappedSpatial.score * 100) / 100;
   console.log(`[hollow/pipeline] 7-confidence: score=${confidence} tier=${tier}`);
 
   // ── Step 7b: Cache Bypass ─────────────────────────────────────────────────────

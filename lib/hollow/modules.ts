@@ -354,7 +354,15 @@ export class ModuleRuntime {
       if (this.opts.userAgent) headers['User-Agent'] = this.opts.userAgent;
       const cookie = cookieHeaderForUrl(this.jar, current);
       if (cookie) headers.Cookie = cookie;
-      const response = await fetch(current, { headers, redirect: 'manual' });
+      const response = await fetch(current, {
+        headers,
+        redirect: 'manual',
+        // Bounded: a hung bundle fetch must not outlive the settle
+        // cap as zombie work in a warm invocation.
+        signal: typeof AbortSignal !== 'undefined' &&
+          typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(10_000) : undefined,
+      });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         if (!location) throw new Error(`Module redirect without Location: ${current}`);
@@ -593,9 +601,7 @@ type InsertionHandler = (node: unknown) => void;
 const hookKey = Symbol.for('hollow.moduleInsertionHandlers.v1');
 
 interface HookedPrototype {
-  appendChild: (this: unknown, node: unknown) => unknown;
-  insertBefore: (this: unknown, node: unknown, ref: unknown) => unknown;
-  replaceChild: (this: unknown, node: unknown, old: unknown) => unknown;
+  [method: string]: unknown;
   [hookKey]?: WeakMap<object, InsertionHandler>;
 }
 
@@ -606,40 +612,71 @@ function documentOf(node: unknown): object | null {
 }
 
 /**
- * Hook Node insertion methods once per shared prototype, dispatching
- * by ownerDocument. The handler inert-ifies module scripts before
+ * Hook insertion methods once per shared prototype, dispatching by
+ * ownerDocument. The handler inert-ifies module scripts before
  * insertion so the DOM runtime never fetches them, and schedules
- * execution through the module runtime.
+ * execution through the module runtime. Loaders insert bundles with
+ * append()/prepend()/before()/after()/replaceWith()/
+ * insertAdjacentElement() as often as appendChild, so every
+ * insertion surface is hooked; the handler dedupes an element that
+ * reaches it twice when one surface routes through another.
  */
 export function installModuleInsertionHooks(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   win: any,
   handler: InsertionHandler,
 ): void {
-  const proto = win.Node?.prototype as HookedPrototype | undefined;
-  if (!proto) return;
-  let handlers = proto[hookKey];
-  if (!handlers) {
-    handlers = new WeakMap();
-    const originalAppend = proto.appendChild;
-    const originalInsert = proto.insertBefore;
-    const originalReplace = proto.replaceChild;
-    const dispatch = (parent: unknown, node: unknown) => {
-      const doc = documentOf(parent) ?? documentOf(node);
-      if (doc) handlers!.get(doc)?.(node);
-    };
-    proto.appendChild = function (this: unknown, node: unknown) {
-      dispatch(this, node);
-      return originalAppend.call(this, node);
-    };
-    proto.insertBefore = function (this: unknown, node: unknown, ref: unknown) {
-      dispatch(this, node);
-      return originalInsert.call(this, node, ref);
-    };
-    proto.replaceChild = function (this: unknown, node: unknown, old: unknown) {
-      dispatch(this, node);
-      return originalReplace.call(this, node, old);
-    };
+  const surfaces: Array<{
+    proto: HookedPrototype | undefined;
+    methods: Array<[string, (args: unknown[]) => unknown[]]>;
+  }> = [
+    {
+      proto: win.Node?.prototype as HookedPrototype | undefined,
+      methods: [
+        ['appendChild', args => [args[0]]],
+        ['insertBefore', args => [args[0]]],
+        ['replaceChild', args => [args[0]]],
+      ],
+    },
+    {
+      proto: win.Element?.prototype as HookedPrototype | undefined,
+      methods: [
+        ['append', args => args],
+        ['prepend', args => args],
+        ['before', args => args],
+        ['after', args => args],
+        ['replaceWith', args => args],
+        ['insertAdjacentElement', args => [args[1]]],
+      ],
+    },
+    {
+      proto: win.DocumentFragment?.prototype as HookedPrototype | undefined,
+      methods: [
+        ['append', args => args],
+        ['prepend', args => args],
+      ],
+    },
+  ];
+  let handlers: WeakMap<object, InsertionHandler> | undefined;
+  for (const { proto } of surfaces) {
+    if (proto?.[hookKey]) { handlers = proto[hookKey]; break; }
+  }
+  handlers ??= new WeakMap();
+  const dispatch = (parent: unknown, node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    const doc = documentOf(parent) ?? documentOf(node);
+    if (doc) handlers!.get(doc)?.(node);
+  };
+  for (const { proto, methods } of surfaces) {
+    if (!proto || proto[hookKey]) continue;
+    for (const [name, pick] of methods) {
+      const original = proto[name];
+      if (typeof original !== 'function') continue;
+      proto[name] = function (this: unknown, ...args: unknown[]) {
+        for (const node of pick(args)) dispatch(this, node);
+        return (original as (...a: unknown[]) => unknown).apply(this, args);
+      };
+    }
     Object.defineProperty(proto, hookKey, { value: handlers });
   }
   handlers.set(win.document, handler);

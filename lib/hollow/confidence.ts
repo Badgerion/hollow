@@ -87,6 +87,68 @@ export function scoreConfidence(
   return { score, deductions, tier };
 }
 
+// ─── Content-emptiness caps ──────────────────────────────────────────────────
+//
+// Layout deductions measure how much to trust the geometry, not whether
+// any content was actually served. A blank SPA shell or an error page
+// parses cleanly and used to score 0.9+ with a near-empty map. These
+// caps are the honesty floor: confidence may not exceed what the amount
+// of extracted content can support, whatever tier produced the map.
+// Legit small pages (a login form: few actionable elements but real
+// labels and text) stay above the caps because their maps carry text.
+
+export interface ContentSignals {
+  actionableCount: number;
+  /** Length of the rendered map in chars. */
+  mapChars: number;
+  /** Optional extracted text length when the caller has it. */
+  textChars?: number;
+}
+
+export interface ContentCap {
+  cap: number;
+  reason: string;
+}
+
+export function contentConfidenceCap(signals: ContentSignals): ContentCap | null {
+  const { actionableCount: a, mapChars } = signals;
+  const content = Math.max(mapChars, signals.textChars ?? 0);
+  if (a === 0 && content < 500) {
+    return { cap: 0.45, reason: `near-empty page: 0 actionable elements and ${content} chars of map content, content may not have been served` };
+  }
+  if (a === 0 && content < 2000) {
+    return { cap: 0.65, reason: `no actionable elements and only ${content} chars of map content` };
+  }
+  if (a <= 2 && content < 500) {
+    return { cap: 0.60, reason: `very little content: ${a} actionable elements and ${content} chars of map content` };
+  }
+  if (a <= 3 && content < 1000) {
+    return { cap: 0.75, reason: `sparse page: ${a} actionable elements and ${content} chars of map content` };
+  }
+  return null;
+}
+
+/**
+ * Apply the content cap to a score from any tier. When the cap binds, a
+ * deduction naming the reason is appended so the payload (and any map
+ * header the caller adds) explains the number instead of just lowering it.
+ */
+export function applyContentCap(
+  score: number,
+  deductions: ConfidenceDeduction[],
+  signals: ContentSignals
+): { score: number; deductions: ConfidenceDeduction[]; capReason?: string } {
+  const found = contentConfidenceCap(signals);
+  if (!found || score <= found.cap) return { score, deductions };
+  const priorTotal = deductions.reduce((s, d) => s + d.amount, 0);
+  const amount = Math.max(0, Math.round(((1 - found.cap) - priorTotal) * 100) / 100);
+  return {
+    score: found.cap,
+    deductions: [...deductions, { reason: `confidence capped at ${found.cap}: ${found.reason}`, amount }],
+    capReason: found.reason,
+  };
+}
+
 /**
  * Format deductions for the Matrix Mirror log.
  */

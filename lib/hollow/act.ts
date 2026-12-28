@@ -132,6 +132,385 @@ function setFieldValue(window: unknown, target: Element, value: string): void {
   else (target as unknown as HTMLInputElement).value = value;
 }
 
+/**
+ * Realistic interaction sequences.
+ *
+ * Autocomplete/combobox widgets (Greenhouse country flyout, flight
+ * origin/destination, custom-question dropdowns) do not open on a
+ * bare value-set plus input/change: they listen for focus, keydown,
+ * beforeinput, per-character input with data, and mousedown on
+ * options. The old fill dispatched none of those, so the value
+ * persisted, no options ever rendered, and the next click silently
+ * did nothing. These helpers replay the event order a real user's
+ * keyboard and mouse produce, through the native value setter so
+ * controlled inputs still see each step as typing.
+ */
+
+type AnyWindow = Record<string, unknown>;
+
+function makeEvent(
+  window: unknown, ctorName: string, type: string, init: Record<string, unknown>,
+): Event {
+  const win = window as AnyWindow;
+  const Ctor = (win[ctorName] ?? win.Event) as typeof Event;
+  try {
+    return new Ctor(type, init as EventInit);
+  } catch {
+    const ev = new (win.Event as typeof Event)(type, init as EventInit);
+    for (const [k, v] of Object.entries(init)) {
+      if (k !== 'bubbles' && k !== 'cancelable' && k !== 'composed') {
+        try { Object.defineProperty(ev, k, { value: v }); } catch { /* read-only */ }
+      }
+    }
+    return ev;
+  }
+}
+
+function dispatch(
+  window: unknown, target: Element, ctorName: string, type: string,
+  init: Record<string, unknown> = {},
+): boolean {
+  const ev = makeEvent(window, ctorName, type, {
+    bubbles: true, cancelable: true, composed: true, ...init,
+  });
+  return target.dispatchEvent(ev as never);
+}
+
+/** Focus like a user arriving in the field; no blur is ever forced. */
+function focusElement(document: DocumentT, target: HTMLElement): void {
+  try {
+    if ((document as unknown as { activeElement?: unknown }).activeElement !== target) {
+      target.focus?.();
+    }
+  } catch { /* focus is best effort */ }
+}
+
+function roleTokensOf(el: Element): string[] {
+  return (el.getAttribute?.('role') ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/** Combobox/autocomplete shape: fill and click must leave it open. */
+function isComboboxLike(target: HTMLElement): boolean {
+  const roles = roleTokensOf(target);
+  if (roles.includes('combobox')) return true;
+  if (target.hasAttribute?.('aria-expanded') ||
+      target.hasAttribute?.('aria-autocomplete') ||
+      target.hasAttribute?.('aria-controls') ||
+      target.hasAttribute?.('aria-owns') ||
+      target.hasAttribute?.('list')) return true;
+  const haspopup = (target.getAttribute?.('aria-haspopup') ?? '').toLowerCase();
+  return haspopup === 'listbox' || haspopup === 'menu' || haspopup === 'true';
+}
+
+/** Pickable dropdown items currently in the document. */
+function optionCount(document: DocumentT): number {
+  try {
+    return document.querySelectorAll(
+      '[role="option" i], [role="menuitem" i], [role="menuitemcheckbox" i], ' +
+      '[role="menuitemradio" i], [aria-selected], ' +
+      '[role="listbox" i] > *, [role="menu" i] > *',
+    ).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Bounded wait for async dropdown rendering (debounced fetch,
+ * setTimeout render) after a fill/click on a combobox-like target.
+ * Exits as soon as the option count grows and holds for two polls;
+ * a combobox that never opens costs the cap, a plain field costs
+ * nothing because callers only invoke this for combobox shapes.
+ */
+async function waitForOptions(
+  document: DocumentT, before: number, capMs = 900,
+): Promise<void> {
+  const deadline = Date.now() + capMs;
+  let stablePolls = 0;
+  let last = optionCount(document);
+  while (Date.now() < deadline) {
+    if (last > before) {
+      stablePolls++;
+      if (stablePolls >= 2) return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const now = optionCount(document);
+    if (now !== last) { last = now; stablePolls = 0; }
+  }
+}
+
+const KEY_CODES: Record<string, [string, number]> = {
+  ' ': ['Space', 32], '\n': ['Enter', 13], '\t': ['Tab', 9],
+  '.': ['Period', 190], ',': ['Comma', 188], '-': ['Minus', 189],
+  '_': ['Minus', 189], '@': ['Digit2', 50], '/': ['Slash', 191],
+  "'": ['Quote', 222], ':': ['Semicolon', 186], ';': ['Semicolon', 186],
+};
+
+function keyInit(char: string): Record<string, unknown> {
+  let code = 'Unidentified';
+  let keyCode = 0;
+  if (/^[a-zA-Z]$/.test(char)) {
+    code = `Key${char.toUpperCase()}`;
+    keyCode = char.toUpperCase().charCodeAt(0);
+  } else if (/^[0-9]$/.test(char)) {
+    code = `Digit${char}`;
+    keyCode = char.charCodeAt(0);
+  } else if (KEY_CODES[char]) {
+    [code, keyCode] = KEY_CODES[char];
+  }
+  return {
+    key: char === '\n' ? 'Enter' : char,
+    code, keyCode, which: keyCode, charCode: char.charCodeAt(0),
+    shiftKey: /^[A-Z]$/.test(char) || '_@:"'.includes(char),
+  };
+}
+
+const TEXT_LIKE_TYPES = new Set([
+  'text', 'search', 'email', 'tel', 'url', 'password', '',
+]);
+
+/**
+ * Type a value character by character: focus, then per character
+ * keydown, keypress, beforeinput, native-setter value update,
+ * input (with data), keyup. Values longer than ~60 chars type the
+ * first 60 per character and the rest in bursts so a long cover
+ * letter does not fire thousands of events; the final input event
+ * always carries the complete value. Focus is kept afterwards so
+ * an opened dropdown stays open for the next perceive/act; change
+ * fires only for non-combobox fields (a real user has not committed
+ * a combobox until they pick an option).
+ */
+function typeValue(
+  window: WindowT, document: DocumentT, target: HTMLElement, value: string,
+): void {
+  focusElement(document, target);
+  const tag = target.tagName?.toLowerCase();
+  const editable = target.getAttribute?.('contenteditable');
+  const isEditable = (editable !== null && editable !== undefined &&
+    editable.toLowerCase() !== 'false') ||
+    (tag !== 'input' && tag !== 'textarea' && tag !== 'select');
+  const readValue = (): string => isEditable
+    ? (target.textContent ?? '')
+    : String((target as unknown as HTMLInputElement).value ?? '');
+  const writeValue = (v: string): void => {
+    if (isEditable) target.textContent = v;
+    else setFieldValue(window, target, v);
+  };
+
+  // Replace semantics: clear an existing value the way selecting
+  // all and deleting does, so handlers see the field empty first.
+  if (readValue() && readValue() !== value) {
+    dispatch(window, target, 'KeyboardEvent', 'keydown', {
+      key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8,
+    });
+    dispatch(window, target, 'InputEvent', 'beforeinput', {
+      data: null, inputType: 'deleteContentBackward',
+    });
+    writeValue('');
+    dispatch(window, target, 'InputEvent', 'input', {
+      data: null, inputType: 'deleteContentBackward',
+    });
+    dispatch(window, target, 'KeyboardEvent', 'keyup', {
+      key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8,
+    });
+  }
+
+  const chars = Array.from(value);
+  const perChar = Math.min(chars.length, 60);
+  const typeChunk = (chunk: string, single: boolean): void => {
+    const lastChar = chunk[chunk.length - 1] ?? '';
+    const init = single ? keyInit(chunk) : { key: 'Unidentified', code: '', keyCode: 0, which: 0 };
+    const keydownOk = dispatch(window, target, 'KeyboardEvent', 'keydown', init);
+    if (single) {
+      dispatch(window, target, 'KeyboardEvent', 'keypress', {
+        ...keyInit(chunk),
+      });
+    }
+    const beforeOk = dispatch(window, target, 'InputEvent', 'beforeinput', {
+      data: chunk, inputType: 'insertText',
+    });
+    if (keydownOk && beforeOk) {
+      // Append to the live value: a handler that transforms input
+      // (masking, upper-casing) keeps its transform.
+      writeValue(readValue() + chunk);
+      dispatch(window, target, 'InputEvent', 'input', {
+        data: single ? chunk : chunk, inputType: 'insertText',
+      });
+    }
+    dispatch(window, target, 'KeyboardEvent', 'keyup',
+      single ? keyInit(chunk) : { key: lastChar, code: '', keyCode: 0, which: 0 });
+  };
+
+  for (let i = 0; i < perChar; i++) typeChunk(chars[i], true);
+  for (let i = perChar; i < chars.length; i += 40) {
+    typeChunk(chars.slice(i, i + 40).join(''), false);
+  }
+
+  // Reconcile: a handler that prevented some keystrokes, or a
+  // controlled re-render mid-type, must not leave the field short
+  // of the requested value. The final input carries the full value.
+  if (readValue() !== value) {
+    writeValue(value);
+    dispatch(window, target, 'InputEvent', 'input', {
+      data: value, inputType: 'insertText',
+    });
+  }
+  try {
+    const el = target as unknown as HTMLInputElement;
+    el.setSelectionRange?.(value.length, value.length);
+  } catch { /* selection is best effort */ }
+  if (!isComboboxLike(target)) {
+    dispatch(window, target, 'Event', 'change', {});
+  }
+}
+
+/**
+ * Pointer sequence a real click produces. Many dropdown libraries
+ * select on mousedown/pointerdown (before blur can close the list),
+ * so a bare element.click() never picks the option. The final
+ * click() call preserves activation behavior (checkbox toggle,
+ * file chooser, submit). Combobox and field targets are focused
+ * first so focus-opened lists render; option targets are not
+ * focused, which would blur the combobox and close the list
+ * before mouseup lands.
+ */
+function clickElement(
+  window: WindowT, document: DocumentT, target: HTMLElement,
+): void {
+  const tag = target.tagName?.toLowerCase();
+  const focusFirst = isComboboxLike(target) ||
+    tag === 'input' || tag === 'textarea' || tag === 'select' ||
+    target.getAttribute?.('contenteditable') !== null &&
+    target.getAttribute?.('contenteditable') !== undefined;
+  if (focusFirst) focusElement(document, target);
+  const pointer = { button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+  dispatch(window, target, 'PointerEvent', 'pointerdown', pointer);
+  dispatch(window, target, 'MouseEvent', 'mousedown', { button: 0, buttons: 1 });
+  dispatch(window, target, 'PointerEvent', 'pointerup', { ...pointer, buttons: 0 });
+  dispatch(window, target, 'MouseEvent', 'mouseup', { button: 0, buttons: 0 });
+  target.click();
+}
+
+/**
+ * Choose a native <select> option by submitted value or by visible
+ * text (exact, then prefix, then contains, case-insensitive): the
+ * map label shows both forms and agents send either. Returns an
+ * error string naming the available options when nothing matches,
+ * instead of silently leaving the select empty.
+ */
+function selectOption(
+  window: WindowT, document: DocumentT, target: HTMLElement, value: string,
+): string | null {
+  focusElement(document, target);
+  const options = Array.from(target.querySelectorAll('option')) as unknown as
+    (HTMLElement & { value: string; text: string; selected: boolean })[];
+  const wanted = value.trim().toLowerCase();
+  const textOf = (o: { text: string }) => (o.text ?? '').trim().toLowerCase();
+  const match =
+    options.find(o => o.value === value) ??
+    options.find(o => textOf(o) === wanted) ??
+    options.find(o => o.value.toLowerCase() === wanted) ??
+    (wanted ? options.find(o => textOf(o).startsWith(wanted)) : undefined) ??
+    (wanted ? options.find(o => textOf(o).includes(wanted)) : undefined);
+  if (!match && value !== '') {
+    const available = options.slice(0, 12)
+      .map(o => (o.text ?? '').trim() || o.value).filter(Boolean).join(', ');
+    return `No option matching "${value}" in select` +
+      (available ? `. Available: ${available}${options.length > 12 ? `, +${options.length - 12} more` : ''}` : '');
+  }
+  for (const o of options) o.selected = o === match;
+  const select = target as unknown as HTMLSelectElement;
+  try { select.selectedIndex = match ? options.indexOf(match) : -1; } catch { /* best effort */ }
+  setFieldValue(window, target, match ? match.value : '');
+  dispatch(window, target, 'InputEvent', 'input', { data: null, inputType: 'insertReplacementText' });
+  dispatch(window, target, 'Event', 'change', {});
+  return null;
+}
+
+/**
+ * Reopen a dropdown that was open in the checkpoint map but closed
+ * when this act rebuilt the page and re-ran its scripts (a React
+ * remount resets combobox state and unmounts the option list).
+ * Without this, the option IDs the agent just read resolve to
+ * different elements, or nothing, in the click act that follows a
+ * fill. Detection: checkpoint HTML carries option/menuitem roles
+ * that the rebuilt document no longer has. Recovery replays what
+ * the user had done: restore the combobox value from its checkpoint
+ * attribute, focus it, and re-fire keydown/input so the widget
+ * re-renders its list before any elementId is resolved.
+ */
+async function reopenCheckpointDropdown(
+  window: WindowT, document: DocumentT, checkpointHtml: string,
+): Promise<void> {
+  const checkpointOptions =
+    (checkpointHtml.match(/role\s*=\s*["']?(option|menuitem)/gi) ?? []).length;
+  // Bare-li options carry no role to count; a listbox/menu that had
+  // element children in the checkpoint counts as having been open.
+  // An empty container in the checkpoint must not trigger a reopen:
+  // opening it now would shift IDs the agent read from the map.
+  const checkpointBareItems =
+    /role\s*=\s*["']?(listbox|menu)["'][^>]*>\s*<(li|div|span|button|a)[\s>]/i
+      .test(checkpointHtml);
+  if (checkpointOptions === 0 && !checkpointBareItems) return;
+  if (optionCount(document) > 0 &&
+      optionCount(document) >= checkpointOptions) return;
+  const candidates = Array.from(document.querySelectorAll(
+    'input[role="combobox" i], [role="combobox" i], input[aria-expanded], ' +
+    'input[aria-autocomplete], input[list]',
+  )) as unknown as HTMLElement[];
+  if (!candidates.length) return;
+  // The checkpoint value must come from the checkpoint HTML, not
+  // the rebuilt element: a framework remount resets the value
+  // property and, in Happy DOM, its reflected attribute too.
+  let checkpointValue = '';
+  let checkpointId = '';
+  for (const tag of checkpointHtml.match(/<(?:input|div|button)[^>]*>/gi) ?? []) {
+    if (!/role\s*=\s*["']?combobox|aria-expanded|aria-autocomplete|\slist\s*=/i.test(tag)) continue;
+    const value = tag.match(/\svalue\s*=\s*"([^"]*)"/i)?.[1] ??
+      tag.match(/\svalue\s*=\s*'([^']*)'/i)?.[1] ?? '';
+    if (!value) continue;
+    checkpointValue = value
+      .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    checkpointId = tag.match(/\sid\s*=\s*"([^"]*)"/i)?.[1] ?? '';
+    break;
+  }
+  const target = candidates.find(el =>
+    checkpointId && el.getAttribute?.('id') === checkpointId) ??
+    candidates.find(el =>
+      (el.getAttribute?.('value') ?? '') !== '' ||
+      String((el as unknown as HTMLInputElement).value ?? '') !== '') ??
+    candidates[0];
+  const liveValue = String((target as unknown as HTMLInputElement).value ?? '');
+  focusElement(document, target);
+  if (checkpointValue && liveValue !== checkpointValue) {
+    setFieldValue(window, target, checkpointValue);
+  }
+  // Focus restoration during rebuild already fired focus with the
+  // reset (empty) state, which closes focus-opened lists. Re-fire
+  // focus now that the checkpoint value is back.
+  dispatch(window, target, 'FocusEvent', 'focus', { bubbles: false });
+  dispatch(window, target, 'FocusEvent', 'focusin', {});
+  const before = optionCount(document);
+  dispatch(window, target, 'KeyboardEvent', 'keydown', {
+    key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40,
+  });
+  dispatch(window, target, 'InputEvent', 'input', {
+    data: null, inputType: 'insertText',
+  });
+  dispatch(window, target, 'KeyboardEvent', 'keyup', {
+    key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40,
+  });
+  await waitForOptions(document, before, 500);
+  if (optionCount(document) <= before) {
+    // Some widgets only open on a click of the combobox itself.
+    // Only when nothing reopened: clicking an open combobox would
+    // toggle it shut again.
+    clickElement(window, document, target);
+    await waitForOptions(document, before, 500);
+  }
+}
+
 export function actionFileIds(action: ActAction): string[] {
   if (Array.isArray(action.fileIds)) return action.fileIds;
   return action.fileId ? [action.fileId] : [];
@@ -204,7 +583,15 @@ function originOf(url: string): string | null {
   } catch { return null; }
 }
 
-async function waitSettle(window: { happyDOM: { waitUntilComplete: () => Promise<unknown> } }, capMs: number): Promise<void> {
+async function waitSettle(window: { happyDOM: { waitUntilComplete: () => Promise<unknown> }; document?: { body?: { innerHTML?: string } | null } }, capMs: number): Promise<void> {
+  // waitUntilComplete does not track MessageChannel-scheduled work
+  // (React's scheduler posts renders through it), so a status update
+  // queued after an async upload could land after serialization.
+  // Poll DOM signature stability as the final authority, bounded.
+  const deadline = Date.now() + capMs;
+  const signature = () => {
+    try { return window.document?.body?.innerHTML?.length ?? 0; } catch { return 0; }
+  };
   try {
     await Promise.race([
       Promise.all([
@@ -213,6 +600,14 @@ async function waitSettle(window: { happyDOM: { waitUntilComplete: () => Promise
       ]),
       new Promise<void>(resolve => setTimeout(resolve, capMs)),
     ]);
+    let last = signature();
+    let stablePolls = 0;
+    while (Date.now() < deadline && stablePolls < 2) {
+      await new Promise<void>(resolve => setTimeout(resolve, 40));
+      const now = signature();
+      if (now === last) stablePolls++;
+      else { stablePolls = 0; last = now; }
+    }
   } catch { /* ignore */ }
 }
 
@@ -542,19 +937,36 @@ async function applyAction(
     queueMicrotask(() => { record.prevented = live.defaultPrevented; });
   };
   document.addEventListener('submit', submitListener as never, true);
+  const optionsBefore = optionCount(document);
 
   try {
     if (action.type === 'fill') {
-      try { target.focus?.(); } catch { /* focus is best effort */ }
-      setFieldValue(window, target, action.value!);
       meta.inputType = targetType;
-      if (targetTag === 'textarea') {
-        target.textContent = action.value!;
-      } else if (targetTag === 'input' && targetType !== 'password') {
-        target.setAttribute('value', action.value!);
+      if (targetTag === 'select') {
+        const problem = selectOption(window, document, target, action.value!);
+        if (problem) return { error: problem };
+      } else if (targetTag === 'textarea' ||
+          (targetTag === 'input' && TEXT_LIKE_TYPES.has(targetType)) ||
+          target.getAttribute?.('contenteditable') !== null ||
+          roleTokensOf(target).some(r =>
+            r === 'combobox' || r === 'textbox' || r === 'searchbox')) {
+        // Realistic typing: focus plus per-character key/input
+        // sequence, focus retained so dropdowns stay open.
+        typeValue(window, document, target, action.value!);
+        if (targetTag === 'input' && targetType !== 'password') {
+          target.setAttribute('value', action.value!);
+        }
+      } else {
+        // Date/time/number/range/checkbox shapes: typing a raw
+        // string is not how these controls take values.
+        focusElement(document, target);
+        setFieldValue(window, target, action.value!);
+        if (targetTag === 'input' && targetType !== 'password') {
+          target.setAttribute('value', action.value!);
+        }
+        target.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }));
+        target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
       }
-      target.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }));
-      target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
     } else if (action.type === 'hover') {
       const MouseEventCtor = (window as unknown as { MouseEvent: typeof MouseEvent }).MouseEvent;
       for (const type of ['mouseover', 'mouseenter', 'mousemove']) {
@@ -580,9 +992,14 @@ async function applyAction(
       target.dispatchEvent(new (window.Event as unknown as typeof Event)('scroll', { bubbles: true }));
       meta.scrollState = { x: window.scrollX || 0, y: window.scrollY || 0 };
     } else if (action.type === 'select') {
-      setFieldValue(window, target, action.value!);
-      target.dispatchEvent(new (window.Event as unknown as typeof Event)('input', { bubbles: true }));
-      target.dispatchEvent(new (window.Event as unknown as typeof Event)('change', { bubbles: true }));
+      if (targetTag === 'select') {
+        const problem = selectOption(window, document, target, action.value!);
+        if (problem) return { error: problem };
+      } else {
+        // select aimed at a combobox input: type the value so its
+        // dropdown filters, leaving the pick to a follow-up click.
+        typeValue(window, document, target, action.value!);
+      }
     } else if (action.type === 'set-file') {
       if (targetTag !== 'input' || targetType !== 'file') {
         return { error: `Element ${action.elementId} is not a file input` };
@@ -722,7 +1139,7 @@ async function applyAction(
       if (ev.defaultPrevented) return {};
       return { formPlan: planWithFiles(form, session.url, submitter, ctx, document) };
     } else if (action.type === 'click') {
-      target.click();
+      clickElement(window, document, target);
     }
   } finally {
     (document as unknown as { removeEventListener: (...a: unknown[]) => void })
@@ -730,6 +1147,15 @@ async function applyAction(
   }
 
   await waitSettle(window, settleCapMs);
+  // Combobox fill/click: give debounced/async dropdown rendering a
+  // bounded chance to land so the returned map carries the options
+  // with IDs, instead of a value that looks filled and no way to
+  // pick. Plain fields and ordinary clicks pay nothing here.
+  if ((action.type === 'fill' || action.type === 'click' || action.type === 'select') &&
+      isComboboxLike(target) && optionCount(document) <= optionsBefore) {
+    await waitForOptions(document, optionsBefore);
+    await waitSettle(window, Math.min(settleCapMs, 600));
+  }
   // Let queued microtasks update submitEvent.prevented.
   await Promise.resolve();
   finishMeta();
@@ -863,6 +1289,11 @@ export async function performActSequence(
     settings: opts.settings,
   });
   const { window, document, vitality } = dom;
+  // If the checkpoint map showed an open dropdown, make sure it is
+  // open again in this rebuilt page before resolving elementIds.
+  if (actions.some(a => a.elementId !== undefined)) {
+    await reopenCheckpointDropdown(window, document, session.html);
+  }
   const jsErrors = vitality.getErrors();
   const metas: ActMeta[] = [];
   const harvests: StorageHarvest[] = [];

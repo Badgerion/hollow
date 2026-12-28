@@ -31,7 +31,10 @@
     "test:keeper-sse": "tsx scripts/test-keeper-sse.ts",
     "test:react-upload": "tsx scripts/test-react-upload.ts",
     "test:modules-ids": "tsx scripts/test-modules-ids.ts",
-    "test:yoga-parity": "tsx scripts/test-yoga-parity.ts"
+    "test:yoga-parity": "tsx scripts/test-yoga-parity.ts",
+    "test:blackbox-a": "tsx scripts/test-blackbox-a.ts",
+    "test:blackbox-b": "tsx scripts/test-blackbox-b.ts",
+    "test:blackbox-c": "tsx scripts/test-blackbox-c.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

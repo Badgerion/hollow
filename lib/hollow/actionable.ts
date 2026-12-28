@@ -35,6 +35,45 @@ function hasInertAncestor(el: Element): boolean {
   return false;
 }
 
+/** Role attribute as a token list: role="option presentation" occurs. */
+function roleTokens(el: Element): string[] {
+  return (el.getAttribute('role') ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/** Containers whose children are pickable items even without roles. */
+const OPTION_CONTAINER_ROLES = new Set(['listbox', 'menu', 'menubar', 'tree']);
+const NON_PICKABLE_ROLES = new Set(['presentation', 'none', 'group', 'separator', 'heading']);
+
+/**
+ * Dropdown/autocomplete items that carry no interactive role of
+ * their own: bare <li>/<div> children of a listbox or menu (the
+ * common custom-flyout shape), list items nested under a group
+ * inside one, and anything marked aria-selected. Without these an
+ * opened dropdown renders in the page but no option gets a map ID,
+ * so the agent can fill the combobox and then has nothing to pick.
+ * Native <option> stays non-actionable: the <select> is the control
+ * and its choices ride in the select label (see fieldLabel).
+ */
+function isOptionLike(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'option' || tag === 'optgroup') return false;
+  const roles = roleTokens(el);
+  if (roles.some(r => NON_PICKABLE_ROLES.has(r))) return false;
+  if (el.hasAttribute('aria-selected')) return true;
+  const parent = el.parentElement;
+  if (parent && roleTokens(parent).some(r => OPTION_CONTAINER_ROLES.has(r))) {
+    return true;
+  }
+  if (tag === 'li') {
+    let node = parent;
+    for (let hops = 0; node && hops < 4; hops++) {
+      if (roleTokens(node).some(r => OPTION_CONTAINER_ROLES.has(r))) return true;
+      node = node.parentElement;
+    }
+  }
+  return false;
+}
+
 export function isActionable(el: Element): boolean {
   const tag = el.tagName.toLowerCase();
   if (tag === 'input') {
@@ -43,8 +82,8 @@ export function isActionable(el: Element): boolean {
   if (tag === 'button' || tag === 'select' || tag === 'textarea') return true;
   if (tag === 'a' && el.hasAttribute('href')) return true;
 
-  const role = el.getAttribute('role')?.trim().toLowerCase();
-  if (role && INTERACTIVE_ROLES.has(role)) return true;
+  if (roleTokens(el).some(r => INTERACTIVE_ROLES.has(r))) return true;
+  if (isOptionLike(el)) return true;
 
   if (el.hasAttribute('onclick')) return true;
 
@@ -63,18 +102,51 @@ export function isActionable(el: Element): boolean {
  */
 export function listActionable(root: { querySelectorAll: (s: string) => ArrayLike<Element> }): Element[] {
   const candidates = root.querySelectorAll(
-    'a, button, input, select, textarea, [role], [onclick], [tabindex], [contenteditable]'
+    'a, button, input, select, textarea, [role], [onclick], [tabindex], ' +
+    '[contenteditable], [aria-selected]'
   );
+  const seen = new Set<Element>();
   const out: Element[] = [];
   for (const el of Array.from(candidates)) {
+    seen.add(el);
     if (isActionable(el) && !hasInertAncestor(el)) out.push(el);
+  }
+  // Option-like children of listbox/menu containers may carry no
+  // attribute the selector above can match. Collect them from their
+  // containers so enumeration here matches isActionable exactly:
+  // a predicate true in the map but missing here shifts every
+  // later ID between map and act.
+  let added = false;
+  for (const el of Array.from(candidates)) {
+    if (!roleTokens(el).some(r => OPTION_CONTAINER_ROLES.has(r))) continue;
+    const items = [
+      ...Array.from(el.children),
+      ...Array.from(el.querySelectorAll('li')),
+    ];
+    for (const item of items) {
+      if (seen.has(item)) continue;
+      seen.add(item);
+      if (isActionable(item) && !hasInertAncestor(item)) {
+        out.push(item);
+        added = true;
+      }
+    }
+  }
+  if (added) {
+    // Restore document order (4 = DOCUMENT_POSITION_FOLLOWING).
+    out.sort((a, b) => {
+      const pos = a.compareDocumentPosition(b);
+      if (pos & 4) return -1;
+      if (pos & 2) return 1;
+      return 0;
+    });
   }
   return out;
 }
 
 // ─── Label extraction ────────────────────────────────────────────────────────
 
-function cleanText(s: string | null | undefined, cap = 120): string | undefined {
+function cleanText(s: string | null | undefined, cap = 240): string | undefined {
   if (!s) return undefined;
   const text = s.replace(/\s+/g, ' ').trim();
   return text ? text.slice(0, cap) : undefined;
@@ -110,7 +182,7 @@ function precedingText(el: Element): string | undefined {
       if (!['input', 'select', 'textarea', 'button', 'label'].includes(tag) &&
           !sibling.querySelector('input, select, textarea')) {
         const text = cleanText(sibling.textContent);
-        if (text && text.length >= 2 && text.length <= 160) return text;
+        if (text && text.length >= 2 && text.length <= 240) return text;
       }
       sibling = sibling.previousElementSibling;
       checked++;
@@ -129,7 +201,7 @@ function precedingText(el: Element): string | undefined {
  * Returns undefined when nothing names the field; name/placeholder
  * are rendered separately by callers.
  */
-export function fieldLabel(el: Element): string | undefined {
+function baseFieldLabel(el: Element): string | undefined {
   const type = (el.getAttribute('type') ?? '').toLowerCase();
   const isChoice = type === 'radio' || type === 'checkbox';
   // Choice controls need both halves: the group question and the
@@ -139,7 +211,7 @@ export function fieldLabel(el: Element): string | undefined {
     if (!isChoice) return option;
     const question = precedingText(el);
     if (question && option && question !== option) {
-      return cleanText(`${question}: ${option}`, 180);
+      return cleanText(`${question}: ${option}`, 240);
     }
     return option ?? question;
   };
@@ -197,4 +269,60 @@ export function fieldLabel(el: Element): string | undefined {
   const isField = tag === 'input' || tag === 'select' || tag === 'textarea' ||
     el.getAttribute('contenteditable') !== null;
   return isField ? precedingText(el) : undefined;
+}
+
+/**
+ * Choice list for a native <select> or an input[list] datalist,
+ * rendered into the field label: "options: *Canada (CA), United
+ * States (US), +3 more". Native options are not actionable elements
+ * (the select is), so without this the map shows a select with no
+ * visible choices and the agent cannot know what value to send.
+ * "*" marks the currently selected option; "(value)" appears only
+ * when the submitted value differs from the visible text. The act
+ * select action accepts either form.
+ */
+function choiceListText(el: Element): string | undefined {
+  const tag = el.tagName.toLowerCase();
+  let optionEls: Element[] = [];
+  if (tag === 'select') {
+    optionEls = Array.from(el.querySelectorAll('option'));
+  } else if (tag === 'input' && el.getAttribute('list')) {
+    const list = el.ownerDocument?.getElementById(el.getAttribute('list')!);
+    if (list) optionEls = Array.from(list.querySelectorAll('option'));
+  }
+  if (!optionEls.length) return undefined;
+  const parts: string[] = [];
+  let shown = 0;
+  // Happy DOM's selectedness parsing ignores the selected attribute
+  // when an empty-value placeholder option precedes it, leaving the
+  // property on the first non-empty option. When any option carries
+  // the attribute, it is the truer record of the current choice.
+  const anySelectedAttr = optionEls.some(o => o.hasAttribute('selected'));
+  for (const opt of optionEls) {
+    const text = cleanText(opt.textContent, 60) ??
+      cleanText(opt.getAttribute('label'), 60) ??
+      cleanText(opt.getAttribute('value'), 60);
+    if (!text) continue;
+    const value = opt.getAttribute('value');
+    const selected = anySelectedAttr
+      ? opt.hasAttribute('selected')
+      : (opt as unknown as { selected?: boolean }).selected === true;
+    const rendered = `${selected && tag === 'select' ? '*' : ''}${text}` +
+      (value && value !== text ? ` (${value})` : '');
+    // Keep the whole label inside the 240-char leaf budget; a
+    // 240-country select lists the head plus an honest remainder.
+    if (parts.join(', ').length + rendered.length > 170 && shown > 0) break;
+    parts.push(rendered);
+    shown++;
+  }
+  if (!parts.length) return undefined;
+  const rest = optionEls.length - shown;
+  return `options: ${parts.join(', ')}${rest > 0 ? `, +${rest} more` : ''}`;
+}
+
+export function fieldLabel(el: Element): string | undefined {
+  const base = baseFieldLabel(el);
+  const choices = choiceListText(el);
+  if (!choices) return base;
+  return cleanText(base ? `${base} | ${choices}` : choices, 240);
 }

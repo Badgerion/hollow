@@ -265,8 +265,23 @@ instead of scoring the challenge page as content.
 ```json
 GET /api/search?q=best+coffee+victoria+bc
 → { "query", "engine": "brave", "sessionId", "confidence",
-    "results": [{ "title", "url", "elementId" }], "resultCount" }
+    "results": [{ "title", "url", "snippet", "elementId" }], "resultCount" }
 ```
+
+Results are extracted from the results page HTML (direct result URLs
+preferred over Brave redirect URLs) and joined to map elementIds, so a
+result can be clicked with `/api/act` or perceived by its `url`. If no
+results can be extracted, `resultCount` is 0, `confidence` is capped at
+0.4, and the response carries a `warning` plus a retry hint instead of a
+click hint.
+
+`domDelta` (the full perceived HTML beside the map) is opt-in: pass
+`"includeDomDelta": true` on `POST /api/perceive` to receive it. It is
+omitted by default from perceive and act responses, since it costs
+several times the map's tokens. Confidence is also capped when a page
+serves near-empty content (few or no actionable elements and a tiny
+map): the cap reason appears in `confidenceDeductions` and as a header
+line in the map, so an empty page never scores like a loaded one.
 
 **GET /mirror** — Matrix Mirror observability UI
 
