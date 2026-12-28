@@ -29,6 +29,7 @@ import { generateGDGSpatial } from './gdg-spatial';
 import { findFiberRoots, traverseFiber, generateVDOMMap } from './vdom';
 import { scoreConfidence, applyContentCap } from './confidence';
 import { detectChallenge } from './challenge';
+import { detectErrorState, applyErrorStateCap, htmlToText, type ErrorStateVerdict } from './error-state';
 import { loadSession, saveSession, newSession, bumpSession, assertExpectedVersion } from './session';
 import { getStateProvider } from './state-provider';
 import { sanitizeJar, mergeCookies, harvestDocumentCookies } from './cookies';
@@ -286,6 +287,7 @@ async function processCachedHtml(
   elementCount: number; actionableCount: number; tokenEstimate: number;
   jsErrors: import('./types').JSError[];
   deductions: import('./types').ConfidenceDeduction[];
+  errorState?: { kind?: string; reason?: string; message?: string };
 }> {
   const { window: cWin, document: cDoc, vitality: cVit } =
     await buildDOM(cacheResult.html, finalUrl);
@@ -308,14 +310,23 @@ async function processCachedHtml(
   const rawMap = cacheHeader + (useText
     ? '[Note: spatial map empty, showing text extraction of cached HTML]\n\n' + cText!.gdgMap
     : cGdg.map);
-  const capped = applyContentCap(useText ? 0.60 : 0.70, cDeductions, {
+  const cappedContent = applyContentCap(useText ? 0.60 : 0.70, cDeductions, {
     actionableCount: useText ? cText!.actionableCount : cGdg.actionableCount,
     mapChars: rawMap.length,
   });
+  const cError = detectErrorState({
+    title: cDoc.title ?? '',
+    text: cDoc.body?.textContent ?? htmlToText(cacheResult.html),
+    actionableCount: useText ? cText!.actionableCount : cGdg.actionableCount,
+  });
+  const capped = applyErrorStateCap(cappedContent.score, cappedContent.deductions, cError);
   const confidence = capped.score;
-  const gdgMap = capped.capReason
-    ? `[Confidence capped: ${capped.capReason}.]\n\n` + rawMap
-    : rawMap;
+  const capReason = capped.capReason ?? cappedContent.capReason;
+  const gdgMap = (cError.errorState
+    ? `[Error state page: ${cError.reason}. This map is the error, not the requested content.]\n\n`
+    : '') + (capReason
+    ? `[Confidence capped: ${capReason}.]\n\n` + rawMap
+    : rawMap);
 
   cWin.happyDOM.close();
 
@@ -339,6 +350,8 @@ async function processCachedHtml(
     elementCount: cLayoutMap.size, actionableCount: useText ? cText!.actionableCount : cGdg.actionableCount,
     tokenEstimate: useText ? cText!.tokenEstimate : cGdg.tokenEstimate, jsErrors: cVit.getErrors(),
     deductions: capped.deductions,
+    errorState: cError.errorState
+      ? { kind: cError.kind, reason: cError.reason, message: cError.message } : undefined,
   };
 }
 
@@ -614,7 +627,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
             emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
             emit.emit(sessionId, 'tier', { tier: 'cache' });
             console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache source=${raw.cacheResult.source} raceMs=${raceMs}`);
-            return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
+            return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, errorState: cached.errorState, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
           }
 
           // Below confidence threshold — save for WAF fallback, continue to pipeline
@@ -663,7 +676,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
           emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
           emit.emit(sessionId, 'tier', { tier: 'cache' });
           console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache-fallback source=${cacheResultMeta.source}`);
-          return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: cachedFallback.gdgMap, domDelta: dd(cachedFallback.html), confidence: cachedFallback.confidence, confidenceDeductions: cachedFallback.deductions, jsErrors: cachedFallback.jsErrors, tier: 'cache', elementCount: cachedFallback.elementCount, actionableCount: cachedFallback.actionableCount, tokenEstimate: cachedFallback.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
+          return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: cachedFallback.gdgMap, domDelta: dd(cachedFallback.html), confidence: cachedFallback.confidence, confidenceDeductions: cachedFallback.deductions, errorState: cachedFallback.errorState, jsErrors: cachedFallback.jsErrors, tier: 'cache', elementCount: cachedFallback.elementCount, actionableCount: cachedFallback.actionableCount, tokenEstimate: cachedFallback.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
         }
 
         // No fallback — propagate the error (WAF block, HTTP error, etc.)
@@ -718,6 +731,24 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     emit.emitLog(sessionId, 'WARN', `Challenge page detected (${challenge.provider}). Content was not served; confidence capped.`);
     console.log(`[hollow/pipeline] challenge detected provider=${challenge.provider} url=${finalUrl}`);
   }
+  // Error-state pages (unavailable, closed, not found, denied) get
+  // the same honesty treatment. Fetched-HTML verdict first; tiers
+  // that execute JS re-detect on rendered text, which catches SPA
+  // error banners the raw HTML does not carry.
+  const htmlTitle = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '';
+  let errorVerdict: ErrorStateVerdict = challenge.challenge
+    ? { errorState: false }
+    : detectErrorState({ title: htmlTitle, text: htmlToText(html) });
+  const errorField = () => errorVerdict.errorState
+    ? { kind: errorVerdict.kind, reason: errorVerdict.reason, message: errorVerdict.message }
+    : undefined;
+  const noteErrorVerdict = () => {
+    if (errorVerdict.errorState) {
+      emit.emitLog(sessionId, 'WARN', `Error state page detected (${errorVerdict.kind}). Requested content was not served; confidence capped.`);
+      console.log(`[hollow/pipeline] error state detected kind=${errorVerdict.kind} url=${finalUrl}`);
+    }
+  };
+  noteErrorVerdict();
 
   // Storage (level C, v2 tab path): inject only when the partition the
   // caller chose matches the final origin (redirects can cross origins;
@@ -734,15 +765,25 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
     const textResult = generateTextTierGDG(html, finalUrl);
     const tier = 'text' as const;
-    const cappedText = applyContentCap(
+    errorVerdict = challenge.challenge ? errorVerdict : detectErrorState({
+      title: htmlTitle, text: htmlToText(html),
+      actionableCount: textResult.actionableCount,
+    });
+    const cappedTextContent = applyContentCap(
       challenge.challenge ? 0.15 : 0.95,
       challenge.challenge ? [{ reason: challenge.reason!, amount: 0.80 }] : [],
       { actionableCount: textResult.actionableCount, mapChars: textResult.gdgMap.length }
     );
+    const cappedText = applyErrorStateCap(
+      cappedTextContent.score, cappedTextContent.deductions, errorVerdict);
     const confidence = cappedText.score;
     const textDeductions = cappedText.deductions;
-    if (cappedText.capReason) {
-      textResult.gdgMap = `[Confidence capped: ${cappedText.capReason}.]\n\n` + textResult.gdgMap;
+    const textCapReason = cappedText.capReason ?? cappedTextContent.capReason;
+    if (textCapReason) {
+      textResult.gdgMap = `[Confidence capped: ${textCapReason}.]\n\n` + textResult.gdgMap;
+    }
+    if (errorVerdict.errorState) {
+      textResult.gdgMap = `[Error state page: ${errorVerdict.reason}. This map is the error, not the requested content.]\n\n` + textResult.gdgMap;
     }
     if (challenge.challenge) {
       textResult.gdgMap = `[Challenge page: ${challenge.reason}. This map is the challenge, not the requested content.]\n\n` + textResult.gdgMap;
@@ -792,6 +833,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       confidence,
       confidenceDeductions: textDeductions,
       challenge: challenge.challenge ? { provider: challenge.provider, reason: challenge.reason } : undefined,
+      errorState: errorField(),
       jsErrors: [],
       tier,
       elementCount: 0,
@@ -896,13 +938,28 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       console.log(`[hollow/pipeline] 2b-vdom-hijack: nodes=${vdomResult.nodeCount} actionable=${vdomResult.actionableCount}`);
 
       const tier = 'vdom' as const;
-      const cappedVdom = applyContentCap(challenge.challenge ? 0.15 : 0.85,
+      if (!challenge.challenge) {
+        errorVerdict = detectErrorState({
+          title: document.title ?? '',
+          text: document.body?.textContent ?? '',
+          actionableCount: vdomResult.actionableCount,
+          formFieldCount: document.querySelectorAll('input, textarea, select').length,
+        });
+        noteErrorVerdict();
+      }
+      const cappedVdomContent = applyContentCap(challenge.challenge ? 0.15 : 0.85,
         challenge.challenge ? [{ reason: challenge.reason!, amount: 0.80 }] : [],
         { actionableCount: vdomResult.actionableCount, mapChars: vdomResult.gdgMap.length });
+      const cappedVdom = applyErrorStateCap(
+        cappedVdomContent.score, cappedVdomContent.deductions, errorVerdict);
       const confidence = cappedVdom.score;
       const deductions = cappedVdom.deductions;
-      if (cappedVdom.capReason) {
-        vdomResult.gdgMap = `[Confidence capped: ${cappedVdom.capReason}.]\n\n` + vdomResult.gdgMap;
+      const vdomCapReason = cappedVdom.capReason ?? cappedVdomContent.capReason;
+      if (vdomCapReason) {
+        vdomResult.gdgMap = `[Confidence capped: ${vdomCapReason}.]\n\n` + vdomResult.gdgMap;
+      }
+      if (errorVerdict.errorState) {
+        vdomResult.gdgMap = `[Error state page: ${errorVerdict.reason}. This map is the error, not the requested content.]\n\n` + vdomResult.gdgMap;
       }
 
       const liveHtml = serializeDocument(document, html);
@@ -955,6 +1012,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         confidence,
         confidenceDeductions: deductions,
         challenge: challenge.challenge ? { provider: challenge.provider, reason: challenge.reason } : undefined,
+      errorState: errorField(),
         jsErrors,
         tier,
         elementCount: vdomResult.nodeCount,
@@ -1083,17 +1141,35 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       map: `[Challenge page: ${challenge.reason}. This map is the challenge, not the requested content.]\n\n` + gdg.map,
     };
   }
+  if (!challenge.challenge) {
+    errorVerdict = detectErrorState({
+      title: document.title ?? '',
+      text: document.body?.textContent ?? '',
+      actionableCount: gdg.actionableCount,
+      formFieldCount: document.querySelectorAll('input, textarea, select').length,
+    });
+    noteErrorVerdict();
+    if (errorVerdict.errorState) {
+      gdg = {
+        ...gdg,
+        map: `[Error state page: ${errorVerdict.reason}. This map is the error, not the requested content.]\n\n` + gdg.map,
+      };
+    }
+  }
 
   const scored = await step('7-confidence', () =>
     Promise.resolve(scoreConfidence(layoutDeductions, jsErrors))
   );
-  const cappedSpatial = applyContentCap(scored.score, scored.deductions, {
+  const cappedSpatialContent = applyContentCap(scored.score, scored.deductions, {
     actionableCount: gdg.actionableCount,
     mapChars: gdg.map.length,
   });
+  const cappedSpatial = applyErrorStateCap(
+    cappedSpatialContent.score, cappedSpatialContent.deductions, errorVerdict);
   const deductions = cappedSpatial.deductions;
-  if (cappedSpatial.capReason) {
-    gdg = { ...gdg, map: `[Confidence capped: ${cappedSpatial.capReason}.]\n\n` + gdg.map };
+  const spatialCapReason = cappedSpatial.capReason ?? cappedSpatialContent.capReason;
+  if (spatialCapReason) {
+    gdg = { ...gdg, map: `[Confidence capped: ${spatialCapReason}.]\n\n` + gdg.map };
   }
   const tier = usedTextFallback ? 'text' as const
     : cappedSpatial.score >= 0.8 ? scored.tier : 'partial' as const;
@@ -1126,7 +1202,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
       emit.emitLog(sessionId, 'SYS', fmtTimings(timings));
       emit.emit(sessionId, 'tier', { tier: 'cache' });
       console.log(`[hollow/pipeline] complete sessionId=sess:${sessionId} tier=cache source=${cacheResult.source}`);
-      return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
+      return { sessionId: `sess:${sessionId}`, url: finalUrl, gdgMap: cached.gdgMap, domDelta: dd(cached.html), confidence: cached.confidence, confidenceDeductions: cached.deductions, errorState: cached.errorState, jsErrors: cached.jsErrors, tier: 'cache', elementCount: cached.elementCount, actionableCount: cached.actionableCount, tokenEstimate: cached.tokenEstimate, stateVersion: lastStateVersion, storage: storageResult(req.url), storageReport: storageReportResult(), timings };
     }
   }
 
@@ -1206,6 +1282,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     confidence,
     confidenceDeductions: deductions,
     challenge: challenge.challenge ? { provider: challenge.provider, reason: challenge.reason } : undefined,
+    errorState: errorField(),
     jsErrors,
     tier,
     elementCount: layoutMap.size,

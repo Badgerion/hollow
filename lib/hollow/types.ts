@@ -346,6 +346,9 @@ export interface HollowPerceiveResult {
   confidenceDeductions: ConfidenceDeduction[];
   /** Present when the fetched page was a bot challenge / JS wall, not content. */
   challenge?: { provider?: string; reason?: string };
+  /** Present when the page is an error state (unavailable, closed,
+   * not found, denied), not the requested content. Confidence capped. */
+  errorState?: { kind?: string; reason?: string; message?: string };
   jsErrors: JSError[];
   tier: 'hollow' | 'partial' | 'vdom' | 'mobile-api' | 'cache' | 'text';
   /** Version of the session checkpoint this response persisted. Pass back

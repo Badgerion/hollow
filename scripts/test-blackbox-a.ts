@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { parseResults, parseHtmlResults } from '../lib/hollow/search-parse';
 import { applyContentCap, contentConfidenceCap } from '../lib/hollow/confidence';
 import { detectChallenge } from '../lib/hollow/challenge';
+import { detectErrorState, applyErrorStateCap } from '../lib/hollow/error-state';
 import { isDegenerateBox } from '../lib/hollow/gdg-spatial';
 import { classifyTransportError } from '../lib/hollow/network';
 
@@ -117,6 +118,48 @@ const article = '<html><head><title>History of the captcha</title></head><body>'
   '<a href="/a">a</a>'.repeat(30) + '<p>' + 'captcha '.repeat(9000) + '</p></body></html>';
 ok('article about captchas not flagged',
   !detectChallenge(article, 'https://news.example/captcha-history').challenge);
+
+// ─── Error-state pages ───────────────────────────────────────────────────────
+
+const unavailable = detectErrorState({
+  title: 'Apply', actionableCount: 9,
+  text: 'Error Application submission is unavailable at this time. Back to jobs.',
+});
+ok('submission unavailable detected as error state',
+  unavailable.errorState && unavailable.kind === 'unavailable',
+  JSON.stringify(unavailable));
+const cappedError = applyErrorStateCap(0.85, [], unavailable);
+ok('error state caps confidence at 0.4 with named deduction',
+  cappedError.score === 0.4 && /error state page/.test(cappedError.deductions[0].reason));
+ok('closed posting detected',
+  detectErrorState({ text: 'This job is no longer available. Browse other roles.', actionableCount: 5 }).kind === 'closed');
+ok('page not found detected',
+  detectErrorState({ title: '404 Not Found', text: 'The page you requested could not be found.', actionableCount: 3 }).kind === 'not-found');
+ok('access denied detected',
+  detectErrorState({ text: 'Access denied. You do not have permission to view this page.', actionableCount: 2 }).kind === 'denied');
+ok('service unavailable detected',
+  detectErrorState({ text: 'Service unavailable. Please try again later.', actionableCount: 1 }).errorState);
+// False-positive guards: long link-rich content mentioning errors.
+const newsText = 'The service was unavailable for three hours on Tuesday, officials said. ' +
+  'Commuters described long delays across the city while engineers worked. '.repeat(60);
+ok('news article about an outage not flagged',
+  !detectErrorState({ title: 'Outage disrupts commute', text: newsText, actionableCount: 140 }).errorState);
+const docsText = 'Handling errors: when a page not found response returns, check the route table. ' +
+  'Access denied usually means the token lacks the required scope. '.repeat(50);
+ok('docs about error handling not flagged',
+  !detectErrorState({ title: 'Error handling guide', text: docsText, actionableCount: 60 }).errorState);
+ok('working form with an error banner not flagged',
+  !detectErrorState({
+    text: 'Application submission is unavailable for this draft. Name Email Phone Resume Submit',
+    actionableCount: 9, formFieldCount: 5,
+  }).errorState);
+ok('normal product page not flagged',
+  !detectErrorState({
+    title: 'Everyday Wallet', actionableCount: 82,
+    text: 'Everyday Wallet Black 69.95 Add to cart Free shipping over 100. '.repeat(20),
+  }).errorState);
+ok('error cap never raises a low score',
+  applyErrorStateCap(0.2, [], unavailable).score === 0.2);
 
 // ─── Degenerate coordinates ──────────────────────────────────────────────────
 
