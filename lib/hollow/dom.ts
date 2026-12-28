@@ -729,6 +729,17 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   }) : null;
   if (moduleRuntime) {
     registerModuleRuntime(win, moduleRuntime);
+    // Honor the page's own modulepreload hints: fetch the declared
+    // graph concurrently into the code cache while parsing runs,
+    // instead of depth-first during execution.
+    const preloadUrls: string[] = [];
+    for (const m of html.matchAll(/<link\b[^>]*rel=["']modulepreload["'][^>]*>/gi)) {
+      const href = m[0].match(/href=["']([^"']+)["']/i)?.[1];
+      if (href) {
+        try { preloadUrls.push(new URL(href, url).toString()); } catch { /* skip */ }
+      }
+    }
+    if (preloadUrls.length) moduleRuntime.prefetch(preloadUrls);
     const scheduleScript = (script: {
       getAttribute: (n: string) => string | null;
       setAttribute: (n: string, v: string) => void;

@@ -294,6 +294,8 @@ function cachedModuleCode(url: string): { code: string; finalUrl: string } | nul
   return { code: hit.code, finalUrl: hit.finalUrl };
 }
 
+const moduleCodeInFlight = new Map<string, Promise<{ code: string; finalUrl: string }>>();
+
 function storeModuleCode(url: string, code: string, finalUrl: string): void {
   const bytes = code.length;
   if (bytes > MODULE_CODE_CACHE_MAX_BYTES) return;
@@ -370,7 +372,45 @@ export class ModuleRuntime {
     return null;
   }
 
+  /**
+   * Warm the code cache for modulepreload URLs the page declared,
+   * concurrently, the way a browser does. Without this the import
+   * graph is fetched depth-first, one RTT per chunk, and act
+   * rebuild pays the whole chain before handlers register.
+   * Best effort: failures surface again on real import.
+   */
+  prefetch(urls: string[]): void {
+    if (!this.opts.loadExternal) return;
+    const queue = [...new Set(urls)].slice(0, 64);
+    let active = 0;
+    const pump = () => {
+      while (active < 8 && queue.length) {
+        const url = queue.shift()!;
+        active++;
+        this.fetchModuleCode(url)
+          .catch(() => undefined)
+          .finally(() => { active--; pump(); });
+      }
+    };
+    pump();
+  }
+
   private async fetchModuleCode(url: string): Promise<{ code: string; finalUrl: string }> {
+    const cookieForUrl = cookieHeaderForUrl(this.jar, url);
+    if (!cookieForUrl && !url.startsWith('data:')) {
+      const hit = cachedModuleCode(url);
+      if (hit) return hit;
+      const inFlight = moduleCodeInFlight.get(url);
+      if (inFlight) return inFlight;
+      const promise = this.fetchModuleCodeInner(url)
+        .finally(() => moduleCodeInFlight.delete(url));
+      moduleCodeInFlight.set(url, promise);
+      return promise;
+    }
+    return this.fetchModuleCodeInner(url);
+  }
+
+  private async fetchModuleCodeInner(url: string): Promise<{ code: string; finalUrl: string }> {
     if (url.startsWith('data:')) {
       const comma = url.indexOf(',');
       const meta = url.slice(5, comma);
