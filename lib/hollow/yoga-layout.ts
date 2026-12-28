@@ -1,17 +1,16 @@
 /**
  * Yoga layout engine — computes Flexbox X/Y/W/H for every DOM element.
  *
- * Uses yoga-layout-prebuilt: a pre-compiled pure-JS build of Yoga with no
- * WASM binary and no async initialisation. Loads synchronously at module
- * level — safe on all Node.js runtimes including Vercel serverless where
- * dynamic WASM loading hangs indefinitely.
+ * Uses hollow's native layout engine (lib/hollow/yoga): TypeScript
+ * flexbox layout inside this codebase, no external dependency, no
+ * WASM, no async initialisation. See lib/hollow/yoga/NOTICE.md for
+ * provenance of the engine it replaced.
  *
  * Maps computed CSS styles → Yoga node properties, builds the parent-child
  * tree, calls calculateLayout(), extracts the coordinate map.
  */
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const Yoga = require('yoga-layout-prebuilt');
+import Yoga from './yoga/index';
 
 // Immediate health check — fails fast on cold start if the package is broken.
 try {
@@ -19,7 +18,7 @@ try {
   _probe.free();
   console.log('[hollow/yoga] loaded synchronously — Node.create functional');
 } catch (err) {
-  console.error('[hollow/yoga] yoga-layout-prebuilt failed to initialise:', err);
+  console.error('[hollow/yoga] native layout engine failed to initialise:', err);
   throw err; // surface immediately rather than failing silently later
 }
 

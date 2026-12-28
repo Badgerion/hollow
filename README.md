@@ -71,7 +71,7 @@ A browser pipeline has two separable concerns: **layout** (where things are) and
 
 Hollow keeps the layout step and drops everything after it.
 
-It uses Happy DOM to execute JavaScript and build the DOM tree, then Yoga — the same layout engine that powers React Native — to calculate exact coordinates for every element. The result is a structured spatial tree called a [Graphical Density Grounding](https://github.com/Badgerion/GDG-browser) Spatial map: element IDs, positions, relationships. Everything an agent needs to reason and act and nothing it doesn't.
+It uses Happy DOM to execute JavaScript and build the DOM tree, then hollow's own native flexbox layout engine (`lib/hollow/yoga`, TypeScript, no external layout dependency) to calculate exact coordinates for every element. The result is a structured spatial tree called a [Graphical Density Grounding](https://github.com/Badgerion/GDG-browser) Spatial map: element IDs, positions, relationships. Everything an agent needs to reason and act and nothing it doesn't.
 
 ```
 [Viewport: 1280x800]
@@ -97,7 +97,7 @@ For sites where standard DOM parsing isn't enough, Hollow has a routing engine t
 
 | Tier | How | When |
 |------|-----|------|
-| **HOLLOW** | Happy DOM + Yoga layout | Most of the web |
+| **HOLLOW** | Happy DOM + native layout | Most of the web |
 | **VDOM** | React Fiber tree extraction | SPAs that don't need to render |
 | **TEXT** | Direct extraction | Text-heavy pages — HN, Reddit, docs |
 | **CACHE** | Wayback Machine / Bing | WAF-blocked or paywalled sites |
@@ -539,6 +539,8 @@ Found a hole? Open an issue. Challenge markers and SSRF bypasses are both welcom
 - IndexedDB is a snapshot shim, not a storage engine: no blocked or versionchange coordination between connections, deleteDatabase does not wait for open connections, and durability is checkpoint durability (writes since the last harvest are lost if an execution dies mid-flight, same as web storage). Blob, File, and CryptoKey values work during an execution but do not persist; the harvest report counts them as skipped.
 
 - Resolved: Happy DOM 14.12.3 retained owner documents for some node classes, keeping closed pages reachable in long-lived processes (one native context and roughly 240 KB per closed page). Upgraded to Happy DOM 21.0.4; `npm run test:reclaim` now passes 1,000 open-close cycles with flat heap and context counts.
+
+- Layout is hollow's own flexbox engine (`lib/hollow/yoga`), replacing the external prebuilt layout package in Dec 2026 so the core algorithm is inspectable and fixable in this repo. It covers the surface hollow uses (flex direction/wrap/justify/align, grow/shrink/basis, percent and min/max sizing, margins/padding/borders, absolute positioning) with border-box semantics and integer pixel-grid rounding. Known deviations from the previous engine, found by differential testing on randomized trees: single-feature families match 95-100% of node coordinates exactly; adversarial all-features trees match about half exactly (about two thirds within 5px), with remaining gaps in min/max freeze redistribution, wrap align-content spacing, and one grow/shrink interaction. `npm run test:yoga-parity` pins the semantics hollow depends on. No measure functions, aspect ratio, or gap: hollow never sets them.
 
 ## Contributing
 
