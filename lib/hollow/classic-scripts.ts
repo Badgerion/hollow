@@ -148,6 +148,7 @@ export class ClassicScriptRuntime {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private currentScript: any = null;
   private deferred: Array<() => Promise<void>> = [];
+  private asyncQueued: Array<() => Promise<void>> = [];
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   constructor(win: any, opts: ClassicRuntimeOptions) {
@@ -178,7 +179,25 @@ export class ClassicScriptRuntime {
     const absolute = this.resolve(part.src);
     if (!absolute) return;
     if (part.async) {
-      this.opts.trackPending(this.fetchAndRun(absolute, part.integrity, element));
+      // Fetch immediately, but evaluate after parsing completes:
+      // bundles commonly read data globals that later inline
+      // scripts register, and a fast fetch would otherwise race
+      // ahead of them. Browsers may run async scripts at any
+      // point after download; after-parse is within spec and
+      // still before DOMContentLoaded/load here.
+      const fetched = this.fetchCode(absolute, part.integrity).then(
+        result => ({ result }),
+        (err: unknown) => ({ err }),
+      );
+      this.asyncQueued.push(async () => {
+        const outcome = await fetched;
+        if ('err' in outcome) {
+          this.fail(element, outcome.err, absolute);
+        } else {
+          this.evaluate(outcome.result.code, outcome.result.finalUrl, element);
+          this.fire(element, 'load');
+        }
+      });
       return;
     }
     if (part.defer) {
@@ -202,6 +221,11 @@ export class ClassicScriptRuntime {
 
   /** Run queued defer scripts in document order, before close. */
   async runDeferred(): Promise<void> {
+    const asyncQueue = this.asyncQueued;
+    this.asyncQueued = [];
+    for (const run of asyncQueue) {
+      await run();
+    }
     const queue = this.deferred;
     this.deferred = [];
     for (const run of queue) {
