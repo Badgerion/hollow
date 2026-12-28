@@ -1,9 +1,13 @@
 /**
  * Tab live connections (phase 3, continuity level F).
  * GET lists the tab registry: page-observed wires plus keeper-held.
- * POST { url, protocols?, subscriptions?, lastEventId? } registers a
- * WebSocket and hands it to the keeper, which holds the wire, drives
- * blip status on the tab, and reconnects with resume data.
+ * POST { url, kind?, protocols?, subscriptions?, lastEventId? }
+ * registers a WebSocket (ws:/wss:) or EventSource (http:/https:)
+ * wire and hands it to the keeper, which holds it, drives blip
+ * status on the tab, and reconnects with resume data (resume payload
+ * for WebSocket, Last-Event-ID header for EventSource). Kind is
+ * inferred from the URL scheme when omitted. EventSource requests
+ * carry the profile cookie jar; Set-Cookie responses merge back.
  * On serverless the keeper lives inside a warm instance only; the
  * registry persists on the tab and re-registration reconnects with
  * resume data. A long-lived keeper process holds wires indefinitely.
@@ -13,8 +17,9 @@ export const maxDuration = 60;
 
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { saveTab, getTab, transitionStatus, type Tab } from '@/lib/hollow/browser';
+import { saveTab, getTab, getProfile, saveProfile, transitionStatus, type Tab } from '@/lib/hollow/browser';
 import { getKeeper, ConnectionKeeper } from '@/lib/hollow/keeper';
+import { cookieHeaderForUrl, captureSetCookies } from '@/lib/hollow/cookies';
 import { requireTab, v2Error } from '@/lib/hollow/v2-http';
 import type { LiveConnectionRecord } from '@/lib/hollow/types';
 
@@ -53,7 +58,7 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
   const found = await requireTab(params.tabId);
   if (found instanceof NextResponse) return found;
   let body: {
-    url?: string; protocols?: string[]; subscriptions?: string[];
+    url?: string; kind?: string; protocols?: string[]; subscriptions?: string[];
     lastEventId?: string; maxReconnects?: number;
   };
   try { body = await req.json(); } catch {
@@ -63,14 +68,23 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
     return NextResponse.json({ error: '`url` is required' }, { status: 400 });
   }
   try {
-    const block = await ConnectionKeeper.validateUrl(body.url);
-    if (block) return NextResponse.json({ error: block }, { status: 400 });
     const { tab } = found;
+    // Page-observed wires may carry a relative URL; resolve against
+    // the tab's current page like a browser would.
+    let url = body.url;
+    try { url = new URL(url, tab.currentUrl ?? undefined).toString(); } catch { /* validation below reports it */ }
+    const scheme = url.split(':', 1)[0]?.toLowerCase();
+    const kind: LiveConnectionRecord['kind'] =
+      body.kind === 'eventsource' || body.kind === 'websocket'
+        ? body.kind
+        : (scheme === 'http' || scheme === 'https') ? 'eventsource' : 'websocket';
+    const block = await ConnectionKeeper.validateUrl(url, kind);
+    if (block) return NextResponse.json({ error: block }, { status: 400 });
     tab.liveConnections ??= [];
-    let record = tab.liveConnections.find(c => c.url === body.url && c.kind === 'websocket');
+    let record = tab.liveConnections.find(c => c.url === url && c.kind === kind);
     if (!record) {
       record = {
-        id: randomUUID(), kind: 'websocket', url: body.url,
+        id: randomUUID(), kind, url,
         status: 'observed', createdAt: Date.now(), updatedAt: Date.now(),
       };
       tab.liveConnections.push(record);
@@ -79,10 +93,19 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
     if (body.subscriptions) record.subscriptions = body.subscriptions.slice(0, 32);
     if (body.lastEventId) record.lastEventId = body.lastEventId;
     await saveTab(tab);
+    const profile = kind === 'eventsource' ? await getProfile(tab.profileId) : null;
     const held = getKeeper().connect(record, {
       onStatus: (rec, detail) => persistConnection(tab.tabId, rec, detail),
       onMessage: (rec) => persistConnection(tab.tabId, rec, `message on ${rec.url}`),
-    }, Math.min(Math.max(body.maxReconnects ?? 10, 0), 100));
+      onSetCookie: async (_rec, setCookies, cookieUrl) => {
+        const p = await getProfile(tab.profileId);
+        if (!p) return;
+        p.cookies = captureSetCookies(p.cookies, setCookies, cookieUrl);
+        await saveProfile(p);
+      },
+    }, Math.min(Math.max(body.maxReconnects ?? 10, 0), 100), {
+      cookieHeader: profile ? cookieHeaderForUrl(profile.cookies, url) : undefined,
+    });
     return NextResponse.json({
       connection: { ...held, heldByKeeper: true },
       note: 'Keeper holds the wire in this process. On serverless it dies with the warm instance; re-register to reconnect with resume data.',

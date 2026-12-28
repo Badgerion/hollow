@@ -27,7 +27,8 @@
     "test:screenshot": "tsx scripts/test-screenshot.ts",
     "test:indexeddb": "tsx scripts/test-indexeddb.ts",
     "test:mirror-nav": "tsx scripts/test-mirror-nav.ts",
-    "test:mirror-tabs": "tsx scripts/test-mirror-tabs.ts"
+    "test:mirror-tabs": "tsx scripts/test-mirror-tabs.ts",
+    "test:keeper-sse": "tsx scripts/test-keeper-sse.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

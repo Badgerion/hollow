@@ -318,6 +318,8 @@ export interface LiveConnectionRecord {
   protocols?: string[];
   status: 'observed' | 'connecting' | 'live' | 'blipping' | 'reconciling' | 'closed' | 'failed';
   lastEventId?: string;
+  /** Server-sent retry: delay for EventSource reconnects, when given. */
+  retryMs?: number;
   subscriptions?: string[];
   messageCount?: number;
   lastMessageAt?: number;

@@ -451,10 +451,14 @@ Phase 3 adds the rest of the browser surface:
   registry: page WebSocket/EventSource attempts are recorded (the
   page execution itself never holds a wire), and
   `POST /api/v2/tabs/:tabId/connections` registers a wire with the
-  keeper, which holds a real WebSocket client, tracks last event ID
-  and subscriptions, detects drops, drives the tab through
-  `live -> blipping -> reconciling -> live`, and reconnects with a
-  resume payload. `GET` lists the registry with `heldByKeeper`;
+  keeper, which holds a real WebSocket or EventSource client,
+  tracks last event ID and subscriptions, detects drops, drives the
+  tab through `live -> blipping -> reconciling -> live`, and
+  reconnects with resume data: a resume payload for WebSocket, the
+  standard `Last-Event-ID` header for EventSource (kind inferred
+  from the URL scheme, profile cookie jar applied, `retry:` honored,
+  redirects SSRF-checked per hop with cookies dropped cross-origin).
+  `GET` lists the registry with `heldByKeeper`;
   `DELETE .../connections/:connectionId` disconnects and keeps the
   resume record. Honest deployment limit: on serverless hosting the
   keeper holds wires only while the instance stays warm; the
