@@ -108,6 +108,8 @@ export interface ActTimings {
    * rebuilt: page scripts re-executed from the checkpoint. */
   execution: ExecutionPath;
   keeperHit: boolean;
+  /** Why the keeper did not serve this act, on rebuilt acts. */
+  keeperMissReason?: string;
   loadMs: number;
   rebuildMs: number;
   rebuildParseMs: number;
@@ -1480,10 +1482,11 @@ async function performActSequenceInner(
     : null;
   const settingsHash = opts.settings ? hashJson(opts.settings) : null;
   const checkpointHtmlHash = hashString(session.html);
-  const heldPage: HeldLivePage | null = acquireLivePage(keeperKey, {
+  const acquired = acquireLivePage(keeperKey, {
     sessionId, url: session.url, version: session.version ?? 0,
     htmlHash: checkpointHtmlHash, storageHash, settingsHash,
   });
+  const heldPage: HeldLivePage | null = acquired.entry;
   const execution: ExecutionPath = heldPage ? 'keeper-live' : 'rebuilt';
   const rebuildStart = Date.now();
   const fingerprintStart = Date.now();
@@ -1637,6 +1640,7 @@ async function performActSequenceInner(
     const actTimings: ActTimings = {
       execution,
       keeperHit: execution === 'keeper-live',
+      ...(acquired.missReason ? { keeperMissReason: acquired.missReason } : {}),
       loadMs,
       rebuildMs,
       rebuildParseMs: heldPage ? 0 : dom.timings.parseMs,
@@ -1712,7 +1716,7 @@ async function performActSequenceInner(
     if (dom.fileChoosers.length > 20) {
       dom.fileChoosers.splice(0, dom.fileChoosers.length - 20);
     }
-    const kept = retainLivePage({
+    const retention = retainLivePage({
       key: keeperKey,
       sessionId,
       url: session.url,
@@ -1733,7 +1737,9 @@ async function performActSequenceInner(
       jsErrorsReported: vitality.getErrors().length,
       bytes: Buffer.byteLength(mutatedHtml),
     });
-    if (!kept) {
+    outcome.payload.keeperRetained = retention.kept;
+    if (retention.reason) outcome.payload.keeperRetainReason = retention.reason;
+    if (!retention.kept) {
       invalidateLivePage(keeperKey);
       try { window.happyDOM.close(); } catch { /* already gone */ }
     }

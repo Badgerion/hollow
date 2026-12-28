@@ -162,7 +162,7 @@ async function main() {
     htmlHash: hashString('x'), storageHash: null, settingsHash: null,
   });
   check('G url mismatch discards and tears down',
-    navMiss === null && closes === 1 && !liveKeeperStats().keys.includes('test:nav'));
+    navMiss.entry === null && navMiss.missReason === 'url-mismatch' && closes === 1 && !liveKeeperStats().keys.includes('test:nav'));
   retainLivePage({
     key: 'test:inv', sessionId: 's1', url: 'https://example.com/a',
     version: 3, htmlHash: hashString('x'), storageHash: null,

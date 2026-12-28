@@ -149,24 +149,34 @@ export function withLivePageLock<T>(key: string, fn: () => Promise<T>): Promise<
  * storage or settings, a newer checkpoint written elsewhere)
  * discards the entry and the caller rebuilds.
  */
+export interface AcquireResult {
+  entry: HeldLivePage | null;
+  /** Why no live page served this act, when entry is null. */
+  missReason?: 'no-held-page' | 'expired' | 'session-mismatch' |
+    'url-mismatch' | 'version-mismatch' | 'storage-mismatch' |
+    'settings-mismatch';
+}
+
 export function acquireLivePage(
   key: string, expect: KeeperExpectation,
-): HeldLivePage | null {
+): AcquireResult {
   const entry = held.get(key);
-  if (!entry) return null;
+  if (!entry) return { entry: null, missReason: 'no-held-page' };
   const now = Date.now();
-  const stale =
-    now >= entry.expiresAt ||
-    entry.sessionId !== expect.sessionId ||
-    entry.url !== expect.url ||
-    (entry.version !== expect.version && entry.htmlHash !== expect.htmlHash) ||
-    (entry.storageHash !== null && expect.storageHash !== null &&
-      entry.storageHash !== expect.storageHash) ||
-    (entry.settingsHash !== null && expect.settingsHash !== null &&
-      entry.settingsHash !== expect.settingsHash);
-  if (stale) {
+  const missReason: AcquireResult['missReason'] =
+    now >= entry.expiresAt ? 'expired'
+    : entry.sessionId !== expect.sessionId ? 'session-mismatch'
+    : entry.url !== expect.url ? 'url-mismatch'
+    : entry.version !== expect.version && entry.htmlHash !== expect.htmlHash
+      ? 'version-mismatch'
+    : entry.storageHash !== null && expect.storageHash !== null &&
+        entry.storageHash !== expect.storageHash ? 'storage-mismatch'
+    : entry.settingsHash !== null && expect.settingsHash !== null &&
+        entry.settingsHash !== expect.settingsHash ? 'settings-mismatch'
+    : undefined;
+  if (missReason) {
     drop(key);
-    return null;
+    return { entry: null, missReason };
   }
   // LRU touch.
   held.delete(key);
@@ -174,7 +184,7 @@ export function acquireLivePage(
   entry.expiresAt = now + keeperConfig().ttlMs;
   armExpiry(entry);
   held.set(key, entry);
-  return entry;
+  return { entry };
 }
 
 function armExpiry(entry: HeldLivePage): void {
@@ -193,11 +203,18 @@ function armExpiry(entry: HeldLivePage): void {
  * when caps refuse retention; the caller then closes the window
  * and the next act rebuilds, which is always correct.
  */
+export interface RetainResult {
+  kept: boolean;
+  reason?: 'page-too-large' | 'heap-guard' | 'evicted';
+}
+
 export function retainLivePage(
   entry: Omit<HeldLivePage, 'retainedAt' | 'lastUsedAt' | 'expiresAt' | 'timer'>,
-): boolean {
+): RetainResult {
   const config = keeperConfig();
-  if (entry.bytes > config.maxHtmlBytes) return false;
+  if (entry.bytes > config.maxHtmlBytes) {
+    return { kept: false, reason: 'page-too-large' };
+  }
   // Heap guard: evict oldest held pages while over budget, and
   // refuse retention rather than push a warm instance into OOM.
   const heapMb = () => process.memoryUsage().heapUsed / 1048576;
@@ -206,7 +223,7 @@ export function retainLivePage(
     if (oldest === entry.key) break;
     drop(oldest);
   }
-  if (heapMb() > config.maxHeapMb) return false;
+  if (heapMb() > config.maxHeapMb) return { kept: false, reason: 'heap-guard' };
 
   const prior = held.get(entry.key);
   if (prior && prior.dom !== entry.dom) drop(entry.key);
@@ -227,7 +244,8 @@ export function retainLivePage(
     if (oldest === entry.key) break;
     drop(oldest);
   }
-  return held.get(entry.key) === full;
+  return held.get(entry.key) === full
+    ? { kept: true } : { kept: false, reason: 'evicted' };
 }
 
 /** Discard any held page for this key, with teardown. */
