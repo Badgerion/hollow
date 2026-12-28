@@ -642,6 +642,99 @@ function resolveTarget(
   return undefined;
 }
 
+/**
+ * Checkpoint target identity.
+ *
+ * Map IDs are document-order positions in the checkpoint DOM. An
+ * act rebuilds the page and re-runs its scripts, and pages inject
+ * new actionable elements on re-run (consent, chat, zoom, promo
+ * widgets), shifting every later position. Positional resolution
+ * then clicks a different element than the map showed, silently.
+ * The checkpoint HTML still holds the exact DOM the map was drawn
+ * from, so fingerprint its actionable elements (no script run) and,
+ * when the rebuilt element at an ID does not match the checkpoint
+ * fingerprint, resolve to the rebuilt element that does.
+ */
+interface TargetFingerprint {
+  tag: string; type: string; role: string;
+  id: string; name: string; ariaLabel: string; href: string; text: string;
+}
+
+function fingerprintOf(el: HTMLElement): TargetFingerprint {
+  const clip = (v: string | null | undefined) =>
+    (v ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return {
+    tag: (el.tagName ?? '').toLowerCase(),
+    type: (el.getAttribute?.('type') ?? '').toLowerCase(),
+    role: (el.getAttribute?.('role') ?? '').toLowerCase(),
+    id: el.getAttribute?.('id') ?? '',
+    name: el.getAttribute?.('name') ?? '',
+    ariaLabel: clip(el.getAttribute?.('aria-label')),
+    href: el.getAttribute?.('href') ?? '',
+    text: clip(el.textContent),
+  };
+}
+
+function fingerprintScore(a: TargetFingerprint, b: TargetFingerprint): number {
+  if (a.tag !== b.tag) return -1;
+  let score = 1;
+  if (a.type && a.type === b.type) score += 1;
+  if (a.role && a.role === b.role) score += 1;
+  if (a.id && a.id === b.id) score += 6;
+  if (a.name && a.name === b.name) score += 3;
+  if (a.ariaLabel && a.ariaLabel === b.ariaLabel) score += 5;
+  if (a.href && a.href === b.href) score += 5;
+  if (a.text && a.text === b.text) score += 4;
+  return score;
+}
+
+async function checkpointFingerprints(
+  session: SessionState,
+): Promise<TargetFingerprint[]> {
+  try {
+    const check = await buildDOM(session.html, session.url, {
+      externalResources: 'none', disableJavaScriptEvaluation: true,
+    });
+    const prints = interactiveElements(check.document).map(fingerprintOf);
+    check.window.happyDOM.close();
+    return prints;
+  } catch {
+    return [];
+  }
+}
+
+type TargetResolver = (elementId: number) => HTMLElement | undefined;
+
+function makeTargetResolver(
+  window: WindowT, document: DocumentT, session: SessionState,
+  prints: TargetFingerprint[],
+): TargetResolver {
+  return (elementId: number) => {
+    const positional = resolveTarget(window, document, session, elementId);
+    const expected = prints[elementId - 1];
+    if (!expected) return positional;
+    if (positional &&
+        fingerprintScore(expected, fingerprintOf(positional)) >= 5) {
+      return positional;
+    }
+    // Position drifted: find the rebuilt element carrying the
+    // checkpoint identity. Require a strong, unambiguous match;
+    // otherwise keep positional and let outcome.target expose it.
+    const all = interactiveElements(document);
+    let best: HTMLElement | undefined;
+    let bestScore = 0;
+    let secondScore = 0;
+    all.forEach((el, i) => {
+      const score = fingerprintScore(expected, fingerprintOf(el)) -
+        Math.min(2, Math.abs(i + 1 - elementId) / 50);
+      if (score > bestScore) { secondScore = bestScore; bestScore = score; best = el; }
+      else if (score > secondScore) secondScore = score;
+    });
+    if (best && bestScore >= 5 && bestScore - secondScore >= 1) return best;
+    return positional;
+  };
+}
+
 function constructDomFile(window: WindowT, file: VaultFile): unknown {
   const win = window as unknown as { File: typeof File };
   return new win.File([new Uint8Array(file.bytes)], file.filename, {
@@ -755,6 +848,7 @@ interface ApplyContext {
   networkBefore: number;
   domChoosers: { accept?: string; multiple: boolean; capture?: string; element: unknown }[];
   choosersBefore: number;
+  resolveTarget: TargetResolver;
 }
 
 /**
@@ -859,7 +953,7 @@ async function applyAction(
     const findInput = (): HTMLElement | undefined => {
       const elementId = action.elementId ?? pending?.elementId;
       if (elementId !== undefined) {
-        const el = resolveTarget(window, document, session, elementId);
+        const el = ctx.resolveTarget(elementId);
         if (el && el.tagName?.toLowerCase() === 'input' &&
             (el.getAttribute?.('type') ?? '').toLowerCase() === 'file') return el;
       }
@@ -875,7 +969,7 @@ async function applyAction(
       // it was wired by page JS in a dead page execution. Re-click
       // the trigger so the page recreates a wired input, then attach
       // to that newest chooser input, as a same-execution picker would.
-      const trigger = resolveTarget(window, document, session, pending.triggerElementId);
+      const trigger = ctx.resolveTarget(pending.triggerElementId);
       if (trigger) {
         const choosersBeforeResolve = ctx.domChoosers.length;
         trigger.click();
@@ -929,7 +1023,7 @@ async function applyAction(
     return {};
   }
   if (action.elementId === undefined) return { error: `${action.type} requires \`elementId\`` };
-  const target = resolveTarget(window, document, session, action.elementId);
+  const target = ctx.resolveTarget(action.elementId);
   if (!target) return { notFound: true };
   meta.elementId = action.elementId;
   const targetTag = target.tagName?.toLowerCase();
@@ -1303,6 +1397,9 @@ export async function performActSequence(
   if (actions.some(a => a.elementId !== undefined)) {
     await reopenCheckpointDropdown(window, document, session.html);
   }
+  const prints = actions.some(a => a.elementId !== undefined)
+    ? await checkpointFingerprints(session) : [];
+  const resolve = makeTargetResolver(window, document, session, prints);
   const jsErrors = vitality.getErrors();
   const metas: ActMeta[] = [];
   const harvests: StorageHarvest[] = [];
@@ -1334,7 +1431,7 @@ export async function performActSequence(
     for (const [elementId, fileIds] of Object.entries(opts.fileSelections)) {
       const files = fileIds.map(id => opts.files![id]).filter(Boolean);
       if (!files.length) continue;
-      const target = resolveTarget(window, document, session, Number(elementId));
+      const target = resolve(Number(elementId));
       if (target && target.tagName?.toLowerCase() === 'input' &&
           (target.getAttribute?.('type') ?? '').toLowerCase() === 'file') {
         setInputFiles(window, target, files);
@@ -1581,7 +1678,7 @@ export async function performActSequence(
     metas.push(actionMeta);
 
     const targetBefore = action.elementId !== undefined
-      ? resolveTarget(window, document, session, action.elementId) : undefined;
+      ? resolve(action.elementId) : undefined;
     const beforeSnap = snapshotPage(
       window, document as unknown as Document, session.url, targetBefore, dom.networkRequests.length);
 
@@ -1598,6 +1695,7 @@ export async function performActSequence(
         domLiveConnections: dom.liveConnections, domNetwork: dom.networkRequests,
         networkBefore: dom.networkRequests.length, domChoosers: dom.fileChoosers,
         choosersBefore: dom.fileChoosers.length,
+        resolveTarget: resolve,
       },
     );
     {
@@ -1605,7 +1703,7 @@ export async function performActSequence(
         (document as unknown as { contains?: (n: unknown) => boolean }).contains?.(targetBefore);
       const targetAfter = stillThere ? targetBefore
         : action.elementId !== undefined
-          ? resolveTarget(window, document, session, action.elementId) : undefined;
+          ? resolve(action.elementId) : undefined;
       actionMeta.outcomeSnapshots = {
         before: beforeSnap,
         after: snapshotPage(window, document as unknown as Document, session.url, targetAfter,

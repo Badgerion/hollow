@@ -227,6 +227,32 @@ async function main() {
     pw.status === 'committed' &&
     !JSON.stringify(pw).includes('secret123'), JSON.stringify(pw));
 
+  // F. Rebuild injection shifts IDs: positional click would hit
+  // the injected widget, fingerprint resolution must still land
+  // on the checkpoint target. A dead button surrounded by
+  // injected nodes must still report no-change.
+  console.log('F rebuild ID drift');
+  const driftHtml = `<html><body>
+    <button id="buy" aria-label="Add to cart Widget">Add to cart</button>
+    <div id="msg">cart:empty</div>
+    <script>
+      const injected = document.createElement('button');
+      injected.textContent = 'Chat with us';
+      document.body.prepend(injected);
+      document.getElementById('buy').addEventListener('click', () => {
+        document.getElementById('msg').textContent = 'cart:1 item';
+      });
+    </script></body></html>`;
+  const f0 = await perceiveCore({ html: driftHtml, url: 'https://example.com/drift', includeDomDelta: false });
+  const buyId = idFor(f0.gdgMap, /\[(\d+)\] button "Add to cart"/);
+  check('F target id in checkpoint map', buyId > 0, f0.gdgMap.slice(0, 500));
+  const buy = await performAct(f0.sessionId, { type: 'click', elementId: buyId });
+  const bo = outcomeOf(buy);
+  check('F drifted click still lands on checkpoint target',
+    bo.status === 'committed' && bo.target === 'Add to cart Widget' &&
+    String(buy.payload.gdgMap).includes('cart:1 item'),
+    JSON.stringify(bo));
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

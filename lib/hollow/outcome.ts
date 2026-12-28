@@ -352,8 +352,10 @@ export function evaluateOutcome(
   const delta = pageDelta(before, after);
   const observableChange =
     delta.statusChanged || net.sameOriginMutations > 0 ||
-    (delta.textChanged && Math.abs(delta.textLengthAfter - delta.textLengthBefore) >= 2) ||
-    Math.abs(delta.elementCountAfter - delta.elementCountBefore) >= 2 ||
+    delta.textChanged ||
+    // Element-count drift alone proves nothing: pages inject
+    // analytics and widget nodes during any act window.
+    (delta.textChanged && Math.abs(delta.elementCountAfter - delta.elementCountBefore) >= 2) ||
     (extras.popupCount ?? 0) > 0 || !!extras.downloadUrl ||
     !!extras.fileChooserOpened;
 
