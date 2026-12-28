@@ -1340,7 +1340,7 @@ export async function performActSequence(
   ): Promise<ActOutcome> => {
     const result = await perceive(input);
     if (result.storage) harvests.push(result.storage);
-    const { storage: _storage, popups: resultPopups, liveConnections: resultLive, ...rest } = result;
+    const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: _domDelta, ...rest } = result;
     const popups = [...allPopups(), ...(resultPopups ?? [])];
     const live = [...allLive(), ...(resultLive ?? [])];
     const network = dom.networkRequests.slice(0, 50);

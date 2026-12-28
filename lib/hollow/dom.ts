@@ -933,7 +933,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       const body = doc.body as unknown as {
         innerText?: string; textContent?: string | null;
       } | null;
-      const visibleText = (body?.innerText ?? body?.textContent ?? '').trim();
+      const visibleText = body?.textContent ?? '';
       return {
         actionable,
         signature: `${actionable}|${elements}|${visibleText.length}`,
@@ -986,7 +986,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       // boot work is in flight; the initial HTML may carry no module
       // script at all, so the short cap would cut the boot off.
       // SSR-rich pages keep their short cap (see above).
-      if (!ssrRich && (modulePending ||
+      if (!ssrRich && count < SSR_RICH_ACTIONABLE && (modulePending ||
           (sparse && (classicPending ||
             pendingNetwork.some(isBootOrSameOrigin))))) {
         JS_EXECUTION_TIMEOUT = Math.max(JS_EXECUTION_TIMEOUT, LONG_CAP_MS);

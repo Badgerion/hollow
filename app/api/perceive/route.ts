@@ -59,7 +59,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // Hydra dehydrate happens inside the pipeline, which hands the
     // updated cookie jar back to the state provider on every exit path.
 
-    return NextResponse.json({ ...result, contentTrust: 'untrusted-page-content' }, {
+    const { domDelta, ...rest } = result;
+    return NextResponse.json({ ...rest, ...(domDelta ? { domDelta } : {}), contentTrust: 'untrusted-page-content' }, {
       status: 200,
       headers: {
         'Timing-Allow-Origin': '*',

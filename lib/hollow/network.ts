@@ -93,7 +93,7 @@ async function assertFetchableUrl(url: string): Promise<void> {
  * addresses, or other transport internals.
  */
 export type NetworkErrorReason =
-  | 'http' | 'dns' | 'timeout' | 'tls' | 'blocked' | 'connection' | 'redirect' | 'invalid_url' | 'network';
+  | 'http' | 'rate_limited' | 'dns' | 'timeout' | 'tls' | 'blocked' | 'connection' | 'redirect' | 'invalid_url' | 'network';
 
 export function classifyTransportError(err: unknown): NetworkErrorReason {
   const e = err as { name?: string; code?: string; message?: string; cause?: unknown } | null;
@@ -108,6 +108,7 @@ export function classifyTransportError(err: unknown): NetworkErrorReason {
 }
 
 export const NETWORK_REASON_HINTS: Record<NetworkErrorReason, string> = {
+  rate_limited: 'The site rate-limited this client (HTTP 429). Wait before retrying; repeated immediate retries extend the limit.',
   http: 'The site answered with an HTTP error. Retrying the same URL is unlikely to help; check the URL or try another source.',
   dns: 'The hostname could not be resolved. Check the URL for typos.',
   timeout: 'The site did not answer in time. A retry may succeed.',
@@ -127,7 +128,7 @@ export class NetworkFetchError extends Error {
     /** Jar after capturing any Set-Cookie seen before the failure. */
     public readonly cookies?: StoredCookie[],
     public readonly reason: NetworkErrorReason =
-      code === 'waf_block' ? 'blocked' : statusCode !== undefined ? 'http' : 'network',
+      code === 'waf_block' ? 'blocked' : statusCode === 429 ? 'rate_limited' : statusCode !== undefined ? 'http' : 'network',
   ) {
     super(message ?? code);
     this.name = 'NetworkFetchError';

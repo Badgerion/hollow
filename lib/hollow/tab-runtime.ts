@@ -177,7 +177,8 @@ export async function tabPerceive(
     settings: profile.settings,
     storage: partitionFor(profile, url),
   });
-  const { storage, ...rest } = result;
+  const { storage, domDelta, ...rest } = result;
+  const publicRest = { ...rest, ...(domDelta ? { domDelta } : {}) };
   if (opts.url && opts.url !== tab.currentUrl && tab.pendingChooser) {
     tab.pendingChooser = null;
   }
@@ -186,7 +187,7 @@ export async function tabPerceive(
   await afterAction(profile, tab, url, result.stateVersion, 'navigate', storage ? [storage] : []);
   const openedTabs = await spawnPopupTabs(profile, tab, result.popups);
   return {
-    ...(rest as HollowPerceiveResult),
+    ...(publicRest as HollowPerceiveResult),
     ...(openedTabs.length ? { openedTabs } : {}),
   };
 }
