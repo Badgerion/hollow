@@ -370,6 +370,13 @@ export interface HollowPerceiveResult {
   /** Window scroll offsets after execution, when non-zero or restored. */
   scrollState?: { x: number; y: number };
   networkRequests?: NetworkRequestRecord[];
+  /** Iframes: origin, access, load status. Cross-origin frame
+   * content is never included; same-origin frame elements join
+   * the map ID enumeration in a frame section. */
+  frames?: Array<{
+    src: string; origin: string | null; sameOrigin: boolean;
+    status: string; reason?: string; depth: number; sandbox?: string;
+  }>;
   elementCount: number;
   actionableCount: number;
   tokenEstimate: number;

@@ -49,6 +49,7 @@ interface HollowResponse {
   tier?: string | null;
   challenge?: Challenge;
   errorState?: ErrorState;
+  frames?: Array<Record<string, unknown>>;
   jsErrors?: string[];
   actionableCount?: number;
   tokenEstimate?: number;
@@ -267,7 +268,7 @@ Examples:
         engine: data.engine ?? 'brave',
         confidence: data.confidence,
         tier: data.tier,
-        challenge: data.challenge ?? null, errorState: data.errorState ?? null,
+        challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null,
         results,
         resultCount: data.resultCount ?? results.length,
       };
@@ -330,6 +331,7 @@ Returns:
   - tier: Routing tier used
   - challenge: Present only when a bot challenge was detected
   - errorState: Present only when an error state page was detected
+  - frames: Iframes with origin, access, and load status. Same-origin frame elements appear in the map frame section with act IDs; cross-origin frames are placeholders, content not accessible
   - actionableCount, tokenEstimate, jsErrors
 
 Examples:
@@ -372,7 +374,7 @@ Examples:
         gdgMap: data.gdgMap,
         confidence: data.confidence,
         tier: data.tier,
-        challenge: data.challenge ?? null, errorState: data.errorState ?? null,
+        challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null,
         actionableCount: data.actionableCount,
         tokenEstimate: data.tokenEstimate,
         jsErrors: data.jsErrors ?? [],
@@ -475,7 +477,7 @@ Examples:
         gdgMap: data.gdgMap,
         confidence: data.confidence,
         tier: data.tier,
-        challenge: data.challenge ?? null, errorState: data.errorState ?? null,
+        challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null,
         actionableCount: data.actionableCount,
         tokenEstimate: data.tokenEstimate,
         outcome: data.outcome ?? null, actTimings: data.actTimings ?? null, execution: data.execution ?? null,
@@ -729,7 +731,7 @@ Returns: profileId, tab (tabId, status, capabilities, currentUrl, stateVersion),
         structuredContent: {
           profileId: pid, tab: data.tab, gdgMap: data.gdgMap,
           confidence: data.confidence, tier: data.tier,
-          challenge: data.challenge ?? null, errorState: data.errorState ?? null, stateVersion: data.stateVersion,
+          challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null, stateVersion: data.stateVersion,
         },
       };
     } catch (err) {
@@ -834,7 +836,7 @@ Args:
         content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}`) }],
         structuredContent: {
           tab: data.tab, gdgMap: data.gdgMap, confidence: data.confidence,
-          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null, stateVersion: data.stateVersion,
+          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null, stateVersion: data.stateVersion,
         },
       };
     } catch (err) {
@@ -887,7 +889,7 @@ Args:
         content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}`) + chooserNote + uploadNote }],
         structuredContent: {
           tab: data.tab, gdgMap: data.gdgMap, confidence: data.confidence,
-          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null,
+          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null,
           stateVersion: data.stateVersion, download: data.download ?? null,
           fileChooser: data.fileChooser ?? null,
           uploadOutcome: data.uploadOutcome ?? null,
@@ -938,7 +940,7 @@ Args:
         content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}${replay}`) }],
         structuredContent: {
           tab: data.tab, gdgMap: data.gdgMap, confidence: data.confidence,
-          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null,
+          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null,
           stateVersion: data.stateVersion, sequence: data.sequence ?? null,
           idempotentReplay: data.idempotentReplay ?? false,
           download: data.download ?? null,
@@ -1096,7 +1098,7 @@ Args:
         content: [{ type: 'text' as const, text: tabMapText(data, `Tab: ${tabId}`) + outcomeNote + cancelNote }],
         structuredContent: {
           tab: data.tab, gdgMap: data.gdgMap, confidence: data.confidence,
-          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null,
+          tier: data.tier, challenge: data.challenge ?? null, errorState: data.errorState ?? null, frames: data.frames ?? null,
           stateVersion: data.stateVersion,
           uploadOutcome: data.uploadOutcome ?? null,
           fileChooser: data.fileChooser ?? null,

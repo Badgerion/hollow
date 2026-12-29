@@ -23,6 +23,10 @@ import { serializeDocument, restoreSerializedState } from './serialize';
 import { ModuleRuntime, inertifyModuleScripts, installModuleInsertionHooks, registerModuleRuntime } from './modules';
 import { ClassicScriptRuntime, splitClassicScripts } from './classic-scripts';
 import { isActionable } from './actionable';
+import {
+  IframeRuntime, inertifyIframes, installFrameHooks, newFrameBudget,
+  type FrameBudget, type FrameInfo,
+} from './iframes';
 export { isActionable };
 
 // A page's unhandled promise rejection is a page error, not a
@@ -78,6 +82,8 @@ export interface DOMResult {
   /** True when the page had external stylesheet links that were not loaded. */
   skippedExternalCss: boolean;
   timings: { parseMs: number; jsWaitMs: number };
+  /** Iframes on the page: origin, access, load status. No frame content. */
+  frames: FrameInfo[];
 }
 
 export interface FileChooserRecord {
@@ -131,6 +137,16 @@ export interface BuildDOMOptions {
    * still do). Default perceive profile is unchanged.
    */
   settleProfile?: 'perceive' | 'act';
+  /** Internal: iframe nesting depth of this document (0 = top page). */
+  frameDepth?: number;
+  /** Internal: shared iframe budget across the frame tree. */
+  frameBudget?: FrameBudget;
+  /** Internal: top window for frame parent/top wiring. */
+  frameTopWindow?: unknown;
+  /** Internal: reuse a precreated window (iframe blank window identity). */
+  precreatedWindow?: Window;
+  /** Internal: called with the window before document.write. */
+  onWindowReady?: (win: Window) => void;
 }
 
 /**
@@ -211,23 +227,34 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     console.log(`[hollow/dom] SSR-rich page (${ssrActionable} actionable in HTML), skipping external JS/CSS files`);
   }
 
-  const window = new Window({
-    url,
+  const createWindow = (winUrl: string, jsOverride?: boolean): Window => new Window({
+    url: winUrl,
     width: options.settings?.viewport?.width ?? VIEWPORT_WIDTH,
     height: options.settings?.viewport?.height ?? VIEWPORT_HEIGHT,
     settings: {
       disableJavaScriptFileLoading: !loadExternal,
       // Happy DOM 21 disables JS evaluation and CSS file loading by
       // default; the old disable* flags are deprecated and ignored.
-      enableJavaScriptEvaluation: !options.disableJavaScriptEvaluation,
+      enableJavaScriptEvaluation: jsOverride ?? !options.disableJavaScriptEvaluation,
       enableCSSFileLoading: loadExternal && options.externalCss !== false,
       handleDisabledFileLoadingAsSuccess: true,
       enableFileSystemHttpRequests: false,
       suppressInsecureJavaScriptEnvironmentWarning: true,
-      // Iframes only add load time; their content is not mapped anyway.
+      // Frame documents load through hollow's iframe runtime
+      // (SSRF-guarded fetch, caps, sandbox, origin rules), never
+      // through the DOM runtime's own socket stack.
       enableIframePageLoading: false,
     },
   });
+  const window = options.precreatedWindow ?? createWindow(url);
+  if (options.precreatedWindow && url !== 'about:srcdoc') {
+    try {
+      if (window.location.href !== url) {
+        window.history.replaceState(null, '', url);
+      }
+    } catch { /* location shaping is best effort */ }
+  }
+  options.onWindowReady?.(window);
 
   // Intercept JS runtime errors → Vitality Monitor
   window.addEventListener('error', (event) => {
@@ -730,6 +757,52 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     pendingClassicScripts.add(marker);
     void work.finally(() => pendingClassicScripts.delete(marker));
   };
+  // Iframe runtime: frame documents load through hollow's guarded
+  // stack with caps and origin rules (see iframes.ts). Pending
+  // frame loads are settle work with their own budget below.
+  const pendingFrames = new Set<object>();
+  const trackFramePending = (work: Promise<void>) => {
+    const marker = {};
+    pendingFrames.add(marker);
+    void work.finally(() => pendingFrames.delete(marker));
+  };
+  const frameBudget = options.frameBudget ?? newFrameBudget();
+  const iframeRuntime = new IframeRuntime(win, {
+    pageUrl: url,
+    topWindow: options.frameTopWindow ?? win,
+    cookies: options.cookies,
+    loadExternal,
+    jsEnabled,
+    depth: options.frameDepth ?? 0,
+    budget: frameBudget,
+    createWindow: (winUrl: string, jsEnabled: boolean) => createWindow(winUrl, jsEnabled),
+    buildChild: async (childHtml, childUrl, childOpts, precreated) => {
+      let sameOriginAsPage = false;
+      try {
+        sameOriginAsPage = new URL(childUrl).origin === new URL(url).origin;
+      } catch { /* srcdoc and blank inherit through cookies option */ }
+      const result = await buildDOM(childHtml, childUrl, {
+        externalResources: mode,
+        externalCss: options.externalCss,
+        settleProfile: options.settleProfile,
+        cookies: childOpts.cookies,
+        // Storage partitions belong to the top origin; only a
+        // same-origin frame shares them, as in a browser.
+        storage: sameOriginAsPage ? options.storage : undefined,
+        settings: options.settings,
+        disableJavaScriptEvaluation: childOpts.disableJavaScriptEvaluation,
+        frameDepth: (options.frameDepth ?? 0) + 1,
+        frameBudget,
+        frameTopWindow: options.frameTopWindow ?? win,
+        precreatedWindow: precreated as Window,
+        onWindowReady: childOpts.onWindowReady as (w: Window) => void,
+      });
+      return { window: result.window, document: result.document };
+    },
+    onError: (message, source) => vitality.capture(message, source),
+    trackPending: trackFramePending,
+  });
+  installFrameHooks(win);
   const classicRuntime = jsEnabled ? new ClassicScriptRuntime(win, {
     pageUrl: url,
     cookies: options.cookies,
@@ -783,6 +856,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       }));
     };
     installModuleInsertionHooks(win, (node) => {
+      iframeRuntime.handleInsertion(node as never);
       const el = node as {
         tagName?: string;
         getAttribute?: (n: string) => string | null;
@@ -874,7 +948,12 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       }
     });
     html = inertifyModuleScripts(html);
+  } else {
+    installModuleInsertionHooks(win, (node) => {
+      iframeRuntime.handleInsertion(node as never);
+    });
   }
+  html = inertifyIframes(html);
 
   // Write the HTML into the document. With JS enabled, classic
   // scripts execute through hollow's runtime interleaved with
@@ -953,6 +1032,9 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     }
     moduleRuntime.trackPromise(chain);
   }
+  // Adopt static iframes now that parsing finished; dynamic ones
+  // were adopted at insertion or on first contentWindow access.
+  iframeRuntime.scan();
   try {
     // Registered after document.write: listeners added before the
     // write do not survive it. Capture phase so label activation,
@@ -1061,6 +1143,11 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       }
       const modulePending = (moduleRuntime?.pendingCount ?? 0) > 0;
       const classicPending = pendingClassicScripts.size > 0;
+      // Frame loads block settling only inside their budget, so an
+      // ad-frame pile cannot hold the map hostage; frames still
+      // loading after it report status loading honestly.
+      const framePending = pendingFrames.size > 0 &&
+        elapsed < (actProfile ? 8_000 : 3_000);
       const pendingNetwork = networkRequests.filter(
         r => r.status === undefined && !r.error);
       const isSameOrigin = (r: NetworkRequestRecord): boolean => {
@@ -1073,7 +1160,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         actProfile
           ? isSameOrigin(r) && (r.method === 'GET' || sparse)
           : sparse || count < SSR_RICH_ACTIONABLE || isSameOrigin(r));
-      const pendingWork = modulePending || classicPending || blockingNetwork;
+      const pendingWork = modulePending || classicPending || framePending || blockingNetwork;
       if (pendingWork) workSeen = true;
       if (wasPending && !pendingWork) lastWorkEndAt = now;
       wasPending = pendingWork;
@@ -1178,9 +1265,24 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   const hook = win.__REACT_DEVTOOLS_GLOBAL_HOOK__;
   const reactDetected = !!(hook?.renderers?.size > 0 || (Array.isArray(hook?.fiberRoots) && hook.fiberRoots.length > 0));
 
+  // Closing the page window tears frame windows down with it, so
+  // keeper expiry and pipeline cleanup reclaim the whole tree.
+  try {
+    const happy = win.happyDOM as { close?: () => void; __hollowFrameClose?: boolean };
+    if (happy && !happy.__hollowFrameClose && typeof happy.close === 'function') {
+      const origClose = happy.close.bind(happy);
+      happy.__hollowFrameClose = true;
+      happy.close = () => {
+        iframeRuntime.closeAll();
+        origClose();
+      };
+    }
+  } catch { /* teardown wiring is best effort */ }
+
   return {
     window,
     document: window.document,
+    frames: iframeRuntime.publicFrames(),
     vitality,
     html: finalHtml,
     jsExecutionTimedOut,

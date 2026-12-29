@@ -227,6 +227,37 @@ function generateTextTierGDG(
   };
 }
 
+/**
+ * Frame section appended to spatial/vdom maps. Same-origin frame
+ * elements carry their canonical IDs (appended after the main
+ * document in listActionable); cross-origin frames are placeholders
+ * with status only, their content is never mapped.
+ */
+function frameMapSection(
+  document: { querySelectorAll: (s: string) => ArrayLike<Element> },
+  frames: Array<{ src: string; sameOrigin: boolean; status: string; reason?: string }>,
+): { section: string; actionableTotal: number } {
+  if (!frames.length) return { section: '', actionableTotal: 0 };
+  const canonical = listActionable(document as never);
+  const lines: string[] = ['', '[Frames:]'];
+  for (const frame of frames) {
+    lines.push(`  frame ${frame.sameOrigin ? 'same-origin' : 'cross-origin'} ${frame.src} status:${frame.status}` +
+      (frame.reason ? ` (${frame.reason})` : '') +
+      (frame.sameOrigin ? '' : ' content not accessible'));
+  }
+  canonical.forEach((el, i) => {
+    if ((el as Element).ownerDocument === (document as unknown)) return;
+    const tag = el.tagName.toLowerCase();
+    const text = getVisibleText(el, true);
+    const label = fieldLabel(el);
+    const parts = [`  [${i + 1}] ${tag}`];
+    if (text) parts.push(`"${text}"`);
+    if (label && label !== text) parts.push(`label:"${label.replace(/"/g, "'")}"`);
+    lines.push(parts.join(' '));
+  });
+  return { section: lines.join('\n'), actionableTotal: canonical.length };
+}
+
 /** Wraps a step with named entry/exit logs and a rethrowing catch. */
 async function step<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
   console.log(`[hollow/pipeline] ${name}: start`);
@@ -848,7 +879,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   // ── Step 2: Happy DOM — parse HTML, execute JS ───────────────────────────────
   const domStart = Date.now();
-  const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, popups, liveConnections, networkRequests, indexedDB: indexedDBController, timings: domTimings } = await step('2-happy-dom', () =>
+  const { window, document, vitality, jsExecutionTimedOut, reactDetected, skippedExternalCss, popups, liveConnections, networkRequests, frames, indexedDB: indexedDBController, timings: domTimings } = await step('2-happy-dom', () =>
     buildDOM(html, finalUrl, {
       cookies: jar, storage: injectStorage, settings: req.settings,
       // Checkpoint HTML is already post-JS: re-running its scripts
@@ -962,6 +993,13 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         vdomResult.gdgMap = `[Error state page: ${errorVerdict.reason}. This map is the error, not the requested content.]\n\n` + vdomResult.gdgMap;
       }
 
+      const frameSection = frameMapSection(document as never, frames);
+      if (frameSection.section) {
+        vdomResult.gdgMap += '\n' + frameSection.section;
+        vdomResult.actionableCount = Math.max(
+          vdomResult.actionableCount, frameSection.actionableTotal);
+        vdomResult.tokenEstimate = Math.ceil(vdomResult.gdgMap.length / 4);
+      }
       const liveHtml = serializeDocument(document, html);
 
       const sessionState: SessionState = {
@@ -1022,6 +1060,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
         storage: storageResult(finalUrl, injectStorage),
         storageReport: storageReportResult(),
         ...(popups.length ? { popups } : {}),
+    ...(frames.length ? { frames } : {}),
         ...(liveConnections.length ? { liveConnections } : {}),
         ...(networkRequests.length ? { networkRequests } : {}),
         timings,
@@ -1206,6 +1245,13 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     }
   }
 
+  const frameSection = frameMapSection(document as never, frames);
+  if (frameSection.section && !usedTextFallback) {
+    gdg.map += '\n' + frameSection.section;
+    gdg.actionableCount = Math.max(gdg.actionableCount, frameSection.actionableTotal);
+    gdg.tokenEstimate = Math.ceil(gdg.map.length / 4);
+  }
+
   // ── Step 8: Session persistence ───────────────────────────────────────────────
   const liveHtml = usedTextFallback ? html : serializeDocument(document, html);
 
@@ -1292,6 +1338,7 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
     storage: storageResult(finalUrl, injectStorage),
     storageReport: storageReportResult(),
     ...(popups.length ? { popups } : {}),
+    ...(frames.length ? { frames } : {}),
     ...(liveConnections.length ? { liveConnections } : {}),
     ...(networkRequests.length ? { networkRequests } : {}),
     ...(scrollState ? { scrollState } : {}),

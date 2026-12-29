@@ -61,3 +61,9 @@ Use your own Hollow instance: [github.com/Badgerion/hollow](https://github.com/B
 ## License
 
 Apache 2.0
+
+Frames: perceive and act responses carry `frames` (origin, access,
+load status) when the page has iframes. Same-origin frame elements
+appear in the map frame section with act IDs. Cross-origin frames
+are placeholders only; their content is not accessible, matching
+browser origin rules.

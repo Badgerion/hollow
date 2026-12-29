@@ -100,7 +100,10 @@ export function isActionable(el: Element): boolean {
  * Every actionable element under root (document or element), in
  * document order. Index + 1 is the element ID used by maps and act.
  */
-export function listActionable(root: { querySelectorAll: (s: string) => ArrayLike<Element> }): Element[] {
+export function listActionable(
+  root: { querySelectorAll: (s: string) => ArrayLike<Element> },
+  seenDocuments: Set<object> = new Set(),
+): Element[] {
   const candidates = root.querySelectorAll(
     'a, button, input, select, textarea, [role], [onclick], [tabindex], ' +
     '[contenteditable], [aria-selected]'
@@ -141,6 +144,20 @@ export function listActionable(root: { querySelectorAll: (s: string) => ArrayLik
       return 0;
     });
   }
+  // Same-origin iframe content joins the enumeration after the
+  // main document, in frame document order. Appended rather than
+  // interleaved so map tiers that render the main tree plus a
+  // frame section assign the same IDs act resolves. Cross-origin
+  // frames expose no contentDocument and contribute nothing.
+  seenDocuments.add(root as object);
+  try {
+    for (const frame of Array.from(root.querySelectorAll('iframe'))) {
+      const doc = (frame as unknown as { contentDocument?: unknown }).contentDocument as
+        { querySelectorAll: (s: string) => ArrayLike<Element> } | null;
+      if (!doc || seenDocuments.has(doc as object)) continue;
+      out.push(...listActionable(doc, seenDocuments));
+    }
+  } catch { /* frame descent is best effort */ }
   return out;
 }
 

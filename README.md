@@ -326,6 +326,25 @@ freeze between requests and routing is not sticky; self-hosted
 holds last the full TTL. JS-held state surviving repeat acts is
 the continuity win, faster repeat acts are the latency win.
 
+Iframes load through hollow's own frame runtime, not the DOM
+runtime's socket stack. Every frame gets a synchronous blank
+window, so about:blank side-channel frames frameworks write into
+work, and srcdoc and data: documents load without network.
+http(s) frame documents are fetched with SSRF checks on every
+redirect hop, X-Frame-Options and frame-ancestors respected, and
+count, depth, size, time, and concurrency caps, so ad-frame piles
+cannot hold a perceive hostage; frames still loading past the
+settle budget report `status: "loading"` in the `frames` list.
+Cookies travel only to same-site frames. Sandbox is enforced:
+without `allow-scripts` frame scripts do not run, without
+`allow-same-origin` the frame is opaque-origin. Same-origin frame
+elements join the map in a frame section with canonical act IDs.
+Cross-origin frames run and can postMessage with correct origin
+and source, but their content is never mapped or checkpointed;
+the map shows a placeholder with origin and status. Frame
+documents are not checkpointed: a rebuild reloads the frame from
+its source, keeper-held live pages keep frame windows alive.
+
 **GET /api/search?q=...**: search the web through Hollow
 
 Perceives Brave Search results and returns clean structured results.
