@@ -254,6 +254,21 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       }
     } catch { /* location shaping is best effort */ }
   }
+  // A precreated frame window may have been created with script
+  // evaluation on for the blank side channel; sync it to this
+  // build's policy so sandbox and SSR-perceive frame documents do
+  // not execute inline scripts during parse.
+  try {
+    const settings = (window as unknown as {
+      happyDOM?: { settings?: Record<string, unknown> };
+    }).happyDOM?.settings;
+    if (settings) {
+      settings.enableJavaScriptEvaluation =
+        !options.disableJavaScriptEvaluation;
+      settings.disableJavaScriptEvaluation =
+        !!options.disableJavaScriptEvaluation;
+    }
+  } catch { /* settings sync is best effort */ }
   options.onWindowReady?.(window);
 
   // Intercept JS runtime errors → Vitality Monitor

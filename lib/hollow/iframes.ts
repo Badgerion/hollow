@@ -661,9 +661,12 @@ export class IframeRuntime {
     }
     this.opts.budget.httpFrames++;
 
+    if (process.env.HOLLOW_DEBUG_FRAMES) console.log('[frames] load', target.href);
     await this.acquireSlot();
+    if (process.env.HOLLOW_DEBUG_FRAMES) console.log('[frames] slot', target.href);
     try {
       const fetched = await this.fetchFrameDocument(record, target);
+      if (process.env.HOLLOW_DEBUG_FRAMES) console.log('[frames] fetched', target.href, fetched?.html.length);
       if (!fetched) return; // status and load/error already set
       const { html, finalUrl } = fetched;
       const finalOrigin = originOf(finalUrl);
@@ -671,6 +674,7 @@ export class IframeRuntime {
       record.access = !opaque && finalOrigin === parentOrigin;
       record.committedUrl = finalUrl;
       await this.buildInto(record, html, finalUrl, scriptsAllowed, opaque);
+      if (process.env.HOLLOW_DEBUG_FRAMES) console.log('[frames] built', finalUrl);
       record.status = 'loaded';
       this.fireLoad(record, 'load');
     } finally {
@@ -808,7 +812,11 @@ export class IframeRuntime {
     const cookies = opaque ? [] : sameSite || url === 'about:srcdoc' ? this.jar : [];
     await this.opts.buildChild(html, url, {
       cookies,
-      disableJavaScriptEvaluation: !scriptsAllowed,
+      // SSR-rich perceives map same-origin frame content without
+      // executing frame scripts: a synchronous frame script would
+      // block the parent settle poll. Act rebuilds run them.
+      disableJavaScriptEvaluation: !scriptsAllowed ||
+        (!this.opts.loadExternal && url.startsWith('http')),
       onWindowReady: (win) => {
         record.childWin = win;
         this.wireChild(record);
