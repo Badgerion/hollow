@@ -39,7 +39,8 @@
     "test:act-latency": "tsx scripts/test-act-latency.ts",
     "test:keeper-live": "tsx scripts/test-keeper-live.ts",
     "test:iframes": "tsx scripts/test-iframes.ts",
-    "test:lifecycle": "tsx scripts/test-lifecycle.ts"
+    "test:lifecycle": "tsx scripts/test-lifecycle.ts",
+    "test:replay": "HOLLOW_ALLOW_PRIVATE_HOSTS=1 VERCEL=1 tsx scripts/test-replay.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

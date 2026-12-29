@@ -22,14 +22,14 @@ import type {
   ActAction, ExecutionSettings, FileChooserInfo, LiveConnectionRecord,
   PopupRecord, SessionState, StorageHarvest, StorageSnapshot,
 } from './types';
-import { harvestDocumentCookies, sanitizeJar } from './cookies';
+import { harvestDocumentCookies, mergeCookies, sanitizeJar } from './cookies';
 import { harvestStorage } from './storage';
 import { serializeDocument } from './serialize';
 import {
   planFormSubmission, encodeFormSubmission, extractServerValidationErrors,
   type FormFileEntry, type ValidationError,
 } from './forms';
-import { fetchFormSubmission, NetworkFetchError } from './network';
+import { fetchFormSubmission, fetchUrl, NetworkFetchError } from './network';
 import {
   checkUploadPolicy, verifyUploadOutcome, uploadFailure,
   type UploadMechanism, type UploadOutcome,
@@ -46,6 +46,13 @@ import {
   acquireLivePage, retainLivePage, invalidateLivePage, withLivePageLock,
   hashString, hashJson, type ExecutionPath, type HeldLivePage,
 } from './live-keeper';
+import {
+  buildJournalEntry, fingerprintElement, fingerprintScore, gradePresence,
+  planReconstruction, resolveReplayTarget, resolveReplayClass,
+  staticMinimumClass, targetStateOf, REPLAY_CLASSES,
+  type FreshPageEvidence, type JournalEntry, type JournalFingerprint,
+  type ReconstructionReport, type TargetState,
+} from './journal';
 
 export interface ActMeta {
   actionType: string;
@@ -80,6 +87,11 @@ export interface ActMeta {
   /** Internal snapshots used to finalize outcome after navigation. */
   outcomeSnapshots?: { before: PageSnapshot; after: PageSnapshot };
   outcomeNavigationUrl?: string;
+  /** Internal: journal capture for selective replay. */
+  journalFingerprint?: JournalFingerprint;
+  journalPreState?: TargetState;
+  formAttempted?: boolean;
+  submitControl?: boolean;
 }
 
 export interface ActOutcome {
@@ -145,6 +157,15 @@ export interface ActOptions {
   pendingChooser?: FileChooserInfo & { url?: string | null };
   /** Keeper isolation key: profile plus tab in v2, session in v1. */
   keeperKey?: string;
+  /**
+   * Selective replay reconstruction before the act. Default:
+   * reconstruct on keeper miss when the journal requires it.
+   * true forces rebuild plus replay even on a keeper hit, false
+   * disables reconstruction and acts on raw checkpoint state.
+   */
+  reconstruct?: boolean;
+  /** Internal: reconstruct and perceive only, no requested action. */
+  reconstructOnly?: boolean;
 }
 
 const KNOWN_ACTIONS = new Set([
@@ -579,6 +600,16 @@ export function actionFileIds(action: ActAction): string[] {
 
 function validateAction(action: ActAction): string | null {
   if (!action || typeof action.type !== 'string') return 'action.type is required';
+  if (action.replayClass !== undefined) {
+    if (!REPLAY_CLASSES.includes(action.replayClass)) {
+      return `replayClass must be one of: ${REPLAY_CLASSES.join(', ')}`;
+    }
+    const minimum = staticMinimumClass(action);
+    if (resolveReplayClass(minimum, action.replayClass).downwardRejected) {
+      return `replayClass ${action.replayClass} lowers caution below the minimum ` +
+        `${minimum} for ${action.type}; overrides may only raise caution`;
+    }
+  }
   if (!KNOWN_ACTIONS.has(action.type)) {
     return `Unknown action type: ${action.type}. Supported: ${[...KNOWN_ACTIONS].join(', ')}`;
   }
@@ -738,37 +769,10 @@ function resolveTarget(
  * when the rebuilt element at an ID does not match the checkpoint
  * fingerprint, resolve to the rebuilt element that does.
  */
-interface TargetFingerprint {
-  tag: string; type: string; role: string;
-  id: string; name: string; ariaLabel: string; href: string; text: string;
-}
+type TargetFingerprint = JournalFingerprint;
 
 function fingerprintOf(el: HTMLElement): TargetFingerprint {
-  const clip = (v: string | null | undefined) =>
-    (v ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  return {
-    tag: (el.tagName ?? '').toLowerCase(),
-    type: (el.getAttribute?.('type') ?? '').toLowerCase(),
-    role: (el.getAttribute?.('role') ?? '').toLowerCase(),
-    id: el.getAttribute?.('id') ?? '',
-    name: el.getAttribute?.('name') ?? '',
-    ariaLabel: clip(el.getAttribute?.('aria-label')),
-    href: el.getAttribute?.('href') ?? '',
-    text: clip(el.textContent),
-  };
-}
-
-function fingerprintScore(a: TargetFingerprint, b: TargetFingerprint): number {
-  if (a.tag !== b.tag) return -1;
-  let score = 1;
-  if (a.type && a.type === b.type) score += 1;
-  if (a.role && a.role === b.role) score += 1;
-  if (a.id && a.id === b.id) score += 6;
-  if (a.name && a.name === b.name) score += 3;
-  if (a.ariaLabel && a.ariaLabel === b.ariaLabel) score += 5;
-  if (a.href && a.href === b.href) score += 5;
-  if (a.text && a.text === b.text) score += 4;
-  return score;
+  return fingerprintElement(el);
 }
 
 async function checkpointFingerprints(
@@ -1444,6 +1448,22 @@ export async function performAct(
   return performActSequence(sessionIdRaw, [action], expectedVersion, intervention, opts, true);
 }
 
+/**
+ * Reconstruct JS-held state from the interaction journal and
+ * return the resulting map. Forces rebuild plus selective replay
+ * when the journal has replayable entries; a barrier or empty
+ * journal maps the checkpoint as-is and says so.
+ */
+export async function reconstructSession(
+  sessionIdRaw: string,
+  expectedVersion?: number,
+  opts: ActOptions = {},
+): Promise<ActOutcome> {
+  return performActSequence(
+    sessionIdRaw, [], expectedVersion, undefined,
+    { ...opts, reconstruct: true, reconstructOnly: true }, true);
+}
+
 const SEQUENCE_FORBIDDEN = new Set(['back', 'forward', 'download', 'script', 'evaluate', 'chooser-resolve', 'chooser-cancel']);
 
 /**
@@ -1475,10 +1495,11 @@ async function performActSequenceInner(
   single: boolean,
   keeperKey: string,
 ): Promise<ActOutcome> {
-  const meta: ActMeta = { actionType: single ? actions[0]?.type ?? 'act' : 'sequence' };
+  const meta: ActMeta = { actionType: opts.reconstructOnly ? 'reconstruct' : single ? actions[0]?.type ?? 'act' : 'sequence' };
   const sessionId = sessionIdRaw.replace(/^sess:/, '');
 
-  if (!Array.isArray(actions) || actions.length === 0 || actions.length > 20) {
+  if (!Array.isArray(actions) || actions.length > 20 ||
+      (actions.length === 0 && !opts.reconstructOnly)) {
     return { status: 400, payload: { error: 'actions must contain 1 to 20 actions' }, meta };
   }
   for (const action of actions) {
@@ -1503,6 +1524,83 @@ async function performActSequenceInner(
     return { status: 404, payload: { error: `Session ${sessionIdRaw} not found or expired` }, meta };
   }
   assertExpectedVersion(session, expectedVersion);
+
+  // Selective replay plan from the checkpoint journal. Version
+  // mismatch already aborted above: never replay into stale state.
+  const replayPlan = planReconstruction(session.journal);
+  const reconstructionSystemEntry = (
+    report: ReconstructionReport,
+  ): JournalEntry => ({
+    seq: 0,
+    at: new Date().toISOString(),
+    kind: 'reconstruction',
+    page: { url: session.url, checkpointVersion: (session.version ?? 0) + 1 },
+    action: { type: 'reconstruction' },
+    preconditions: [],
+    expected: {},
+    observed: {
+      outcomeStatus: report.status,
+      evidenceGrade: report.status === 'complete' ? 'strong' : 'moderate',
+      evidenceReasons: [
+        `planned ${report.planned}, replayed ${report.replayed}, ` +
+        `skipped satisfied ${report.skippedSatisfied}, ` +
+        `reconciled present ${report.reconciledPresent}` +
+        (report.stopReason ? `, stopped: ${report.stopReason}` : ''),
+      ],
+      sameOriginMutations: [],
+      crossOriginBeacons: 0,
+      navigated: false,
+    },
+    replay: {
+      class: 'unknown',
+      basis: 'reconstruction-report',
+      expectedResult: `reconstruction ${report.status}`,
+    },
+  });
+
+  // Reconstruct-only with nothing to replay: map the checkpoint
+  // as-is. Rebuilding would re-run scripts and wipe JS-held DOM
+  // state for no benefit. A barrier is reported, never replayed.
+  if (opts.reconstructOnly && replayPlan.steps.length === 0) {
+    const report: ReconstructionReport = {
+      status: replayPlan.barrierSeq !== null ? 'barrier' : 'skipped',
+      execution: 'checkpoint',
+      planned: 0, replayed: 0, skippedSatisfied: 0, reconciledPresent: 0,
+      stoppedAtSeq: replayPlan.barrierSeq,
+      stopReason: replayPlan.barrierSeq !== null
+        ? 'barrier entry is never replayed' : 'journal has no replayable entries',
+      ...(replayPlan.journalTruncated ? { journalTruncated: true } : {}),
+      steps: [],
+    };
+    const result = await perceive({
+      sessionId,
+      expectedVersion,
+      settings: opts.settings,
+      storage: opts.storage,
+      ...(replayPlan.barrierSeq !== null
+        ? { journalAppend: [reconstructionSystemEntry(report)] } : {}),
+    });
+    const { storage: resultStorage, domDelta: _dd, ...rest } = result;
+    return {
+      status: 200,
+      payload: {
+        ...rest,
+        reconstruction: report,
+        execution: 'checkpoint',
+        contentTrust: 'untrusted-page-content',
+      },
+      meta,
+      metas: [],
+      ...(resultStorage ? { storageHarvests: [resultStorage] } : {}),
+    };
+  }
+
+  // Explicit reconstruct forces a rebuild: the point is proving
+  // functional state survives keeper loss, so the held page goes.
+  if ((opts.reconstruct === true || opts.reconstructOnly) &&
+      replayPlan.steps.length > 0) {
+    invalidateLivePage(keeperKey);
+  }
 
   // Fingerprinting the checkpoint is independent of rebuilding
   // the live page: run both together so the checkpoint parse
@@ -1548,15 +1646,12 @@ async function performActSequenceInner(
   const fingerprintMs = Date.now() - fingerprintStart;
   const networkStart = dom.networkRequests.length;
   const { window, document, vitality } = dom;
-  // If the checkpoint map showed an open dropdown, make sure it is
-  // open again in this rebuilt page before resolving elementIds.
-  if (actions.some(a => a.elementId !== undefined)) {
-    await reopenCheckpointDropdown(window, document, session.html);
-  }
   const resolve = makeTargetResolver(window, document, session, prints);
   const jsErrors = vitality.getErrors().slice(heldPage?.jsErrorsReported ?? 0);
   const metas: ActMeta[] = [];
   const harvests: StorageHarvest[] = [];
+  let reconstructionReport: ReconstructionReport | undefined;
+  let reconstructionDiscardAfterAct = false;
   const collectHarvest = async () => {
     if (!opts.storage) return;
     await dom.indexedDB.drain();
@@ -1598,13 +1693,6 @@ async function performActSequenceInner(
     extraPayload: Record<string, unknown> = {},
     finalMeta: Partial<ActMeta> = {},
   ): Promise<ActOutcome> => {
-    const postStart = Date.now();
-    const result = await perceive(input);
-    const postPerceiveMs = Date.now() - postStart;
-    if (result.storage) harvests.push(result.storage);
-    const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: _domDelta, ...rest } = result;
-    const popups = [...allPopups(), ...(resultPopups ?? [])];
-    const live = [...allLive(), ...(resultLive ?? [])];
     const network = dom.networkRequests.slice(networkStart, networkStart + 50);
     const uploadMeta = [...metas].reverse().find(m => m.uploadOutcome);
     const formMeta = metas.find(m => m.formSubmission);
@@ -1643,6 +1731,76 @@ async function performActSequenceInner(
           ? `File attached via ${mechanism}.` : undefined,
       });
     }
+    // Journal entries append atomically with the checkpoint save
+    // inside perceive, so classification uses provisional outcome
+    // grading from the act snapshots. Destination challenge and
+    // error state are the only signals not yet known; they affect
+    // navigation and barrier entries, which are never replayed.
+    const extraFormEarly = (extraPayload.formSubmission ?? undefined) as
+      { method: string; actionUrl: string; statusCode?: number; finalUrl?: string; blocked?: string } | undefined;
+    const journalEntries: JournalEntry[] = [];
+    actions.forEach((act, i) => {
+      const m = metas[i];
+      if (!m?.outcomeSnapshots) return;
+      const provisional = evaluateOutcome(
+        act, m.outcomeSnapshots.before, m.outcomeSnapshots.after, {
+          finalUrl: finalMeta.finalUrl ?? session.url,
+          navigationUrl: m.outcomeNavigationUrl,
+          formSubmission: m.formSubmission ?? extraFormEarly,
+          validationErrorCount: m.validationErrors?.length,
+          uploadStatus: uploadOutcome?.status,
+          popupCount: m.popups?.length ?? 0,
+          downloadUrl: m.downloadUrl,
+          fileChooserOpened: !!m.fileChooser,
+          chooserResolved: m.chooserResolved,
+          chooserCancelled: !!m.chooserCancelled,
+          network: dom.networkRequests.slice(m.outcomeSnapshots.before.networkCount),
+        });
+      const navigated = act.type === 'navigate' ||
+        !!m.outcomeNavigationUrl ||
+        (!!finalMeta.finalUrl && finalMeta.finalUrl !== session.url &&
+          (!!m.formSubmission || !!extraFormEarly));
+      const filenames = uploadOutcome?.filenames ??
+        actionFileIds(act).map(id => opts.files?.[id]?.filename)
+          .filter(Boolean) as string[];
+      journalEntries.push(buildJournalEntry({
+        action: act,
+        pageUrl: session.url,
+        checkpointVersion: (session.version ?? 0) + 1,
+        documentHash: checkpointHtmlHash,
+        fingerprint: m.journalFingerprint,
+        preState: m.journalPreState,
+        before: m.outcomeSnapshots.before,
+        after: m.outcomeSnapshots.after,
+        outcome: provisional,
+        network: dom.networkRequests.slice(m.outcomeSnapshots.before.networkCount),
+        navigated,
+        formSubmitted: !!m.formAttempted || !!m.formSubmission,
+        uploadStatus: uploadOutcome?.status,
+        inputType: m.inputType,
+        filenames: filenames.length ? filenames : undefined,
+        fileChooserOpened: !!m.fileChooser,
+        popupOpened: (m.popups?.length ?? 0) > 0,
+        downloadUrl: m.downloadUrl,
+        submitControl: m.submitControl,
+      }));
+    });
+    const journalAppend = [
+      ...(reconstructionReport
+        ? [reconstructionSystemEntry(reconstructionReport)] : []),
+      ...journalEntries,
+    ];
+    const postStart = Date.now();
+    const result = await perceive({
+      ...input,
+      ...(journalAppend.length ? { journalAppend } : {}),
+    });
+    const postPerceiveMs = Date.now() - postStart;
+    if (result.storage) harvests.push(result.storage);
+    const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: _domDelta, ...rest } = result;
+    const popups = [...allPopups(), ...(resultPopups ?? [])];
+    const live = [...allLive(), ...(resultLive ?? [])];
+
     // Finalize commit verification now that the destination page
     // (navigation, form submission, or the mutated page) is known.
     const extraForm = (extraPayload.formSubmission ?? undefined) as
@@ -1686,7 +1844,16 @@ async function performActSequenceInner(
       budgetMs: ACT_BUDGET_MS,
       budgetExceeded: totalMs > ACT_BUDGET_MS,
     };
-    const actWarning = outcomeWarn ?? (actTimings.budgetExceeded
+    const reconstructionWarn = reconstructionReport?.status === 'partial'
+      ? `Reconstruction partial: ${reconstructionReport.stopReason ?? 'some journal entries were not replayed'}. ` +
+        'JS-held state may be incomplete; see reconstruction steps.'
+      : undefined;
+    const downwardWarn = journalEntries.some(e =>
+      e.replay.basis.includes('downward rejected'))
+      ? 'replayClass override lowered caution below observed evidence and was rejected; observed class stands.'
+      : undefined;
+    const actWarning = [reconstructionWarn, downwardWarn, outcomeWarn]
+      .filter(Boolean).join(' ') || (actTimings.budgetExceeded
       ? `Act took ${totalMs}ms, over the ${ACT_BUDGET_MS}ms budget. ` +
         'Outcome still reports whether it committed; rebuild of page ' +
         'scripts dominates act latency on script-heavy pages.'
@@ -1698,6 +1865,7 @@ async function performActSequenceInner(
         ...(outcomes.length ? { outcome: outcomes[outcomes.length - 1] } : {}),
         ...(single || outcomes.length <= 1 ? {} : { outcomes }),
         ...(actWarning ? { warning: actWarning } : {}),
+        ...(reconstructionReport ? { reconstruction: reconstructionReport } : {}),
         actTimings,
         execution,
         contentTrust: 'untrusted-page-content',
@@ -1793,7 +1961,8 @@ async function performActSequenceInner(
   ): Promise<ActOutcome> => {
     try {
       const outcome = await perceiveResult(input, extraPayload, finalMeta);
-      retainAfterCheckpoint(mutatedHtml, outcome);
+      if (reconstructionDiscardAfterAct) discardLivePage();
+      else retainAfterCheckpoint(mutatedHtml, outcome);
       return outcome;
     } catch (err) {
       discardLivePage();
@@ -1918,6 +2087,401 @@ async function performActSequenceInner(
     return outcome;
   };
 
+  // ── Selective replay reconstruction ─────────────────────────────
+  // On keeper miss (or explicit reconstruct), rebuild already
+  // happened above; replay journal entries that recreate JS-held
+  // state before the requested actions dispatch. Every step is
+  // verified with the same outcome grading as a normal act.
+  // Server-reconcile entries check fresh server-visible state
+  // first and replay only when the effect is demonstrably absent.
+  const shouldReconstruct = opts.reconstruct !== false &&
+    actions[0]?.type !== 'navigate' &&
+    (execution === 'rebuilt' || opts.reconstruct === true || opts.reconstructOnly) &&
+    (replayPlan.steps.length > 0 || replayPlan.barrierSeq !== null);
+  if (shouldReconstruct) {
+    const report: ReconstructionReport = {
+      status: 'complete',
+      execution: 'rebuilt',
+      planned: replayPlan.steps.length,
+      replayed: 0,
+      skippedSatisfied: 0,
+      reconciledPresent: 0,
+      stoppedAtSeq: null,
+      stopReason: null,
+      ...(replayPlan.journalTruncated ? { journalTruncated: true } : {}),
+      steps: [],
+    };
+    reconstructionReport = report;
+    const deadline = Date.now() + ACT_BUDGET_MS;
+    let partial = false;
+    const stop = (seq: number, reason: string) => {
+      partial = true;
+      report.stoppedAtSeq = seq;
+      report.stopReason = reason;
+    };
+
+    // Fresh server-visible evidence for presence checks. The
+    // checkpoint DOM contains the effect by construction, whether
+    // or not the server still holds it, so it cannot answer.
+    let freshEvidence: FreshPageEvidence | null = null;
+    if (replayPlan.steps.some(e => e.replay.class === 'server-reconcile')) {
+      try {
+        const fetched = await fetchUrl(
+          session.url, sanitizeJar(session.cookies), opts.settings);
+        session.cookies = mergeCookies(
+          sanitizeJar(session.cookies), sanitizeJar(fetched.cookies), session.url);
+        const freshDom = await buildDOM(fetched.html, fetched.finalUrl, {
+          externalResources: 'full',
+          externalCss: false,
+          settleProfile: 'act',
+          cookies: session.cookies,
+          storage: opts.storage,
+          settings: opts.settings,
+        });
+        const snap = snapshotPage(
+          freshDom.window, freshDom.document as unknown as Document,
+          fetched.finalUrl, undefined, 0);
+        const freshFields = Array.from(
+          freshDom.document.querySelectorAll('input, textarea, select'),
+        ) as unknown as HTMLInputElement[];
+        const freshPressed = Array.from(freshDom.document.querySelectorAll(
+          '[aria-pressed="true"], [aria-selected="true"]',
+        )) as unknown as HTMLElement[];
+        freshEvidence = {
+          statusLabels: snap.statusLabels,
+          text: (freshDom.document.body?.textContent ?? '')
+            .replace(/\s+/g, ' ').slice(0, 20000),
+          chipLabels: snap.chipLabels,
+          fieldValues: freshFields
+            .filter(el => (el.getAttribute?.('type') ?? '').toLowerCase() !== 'password')
+            .map(el => String(el.value ?? '')).filter(Boolean).slice(0, 50),
+          pressedLabels: freshPressed
+            .map(el => fingerprintOf(el).label).filter(Boolean).slice(0, 50),
+        };
+        try { freshDom.window.happyDOM.close(); } catch { /* gone */ }
+      } catch {
+        freshEvidence = null;
+      }
+    }
+
+    const currentActionable = () => interactiveElements(document);
+    const resolveEntryTarget = (entry: JournalEntry) => {
+      const fp = entry.action.targetFingerprint;
+      if (!fp) return { el: undefined, index: -1, ambiguous: false, score: 0 };
+      const all = currentActionable();
+      const resolution = resolveReplayTarget(fp, all.map(fingerprintOf));
+      return {
+        el: resolution.index >= 0 ? all[resolution.index] : undefined,
+        index: resolution.index,
+        ambiguous: resolution.ambiguous,
+        score: resolution.score,
+      };
+    };
+
+    const dispatchReplay = async (
+      entry: JournalEntry,
+      targetIndex: number,
+    ): Promise<{ outcome: ActOutcomeReport; navigatedOrSubmitted: boolean; error?: string }> => {
+      const replayType = entry.action.type === 'chooser-resolve'
+        ? 'set-file' : entry.action.type;
+      const replayAction: ActAction = {
+        type: replayType as ActAction['type'],
+        ...(targetIndex >= 0 ? { elementId: targetIndex + 1 } : {}),
+        ...(entry.action.value !== undefined ? { value: entry.action.value } : {}),
+        ...(entry.action.key ? { key: entry.action.key } : {}),
+        ...(entry.action.fileIds?.length ? { fileIds: entry.action.fileIds } : {}),
+      };
+      const replayMeta: ActMeta = { actionType: replayType };
+      const targetBefore = targetIndex >= 0 ? currentActionable()[targetIndex] : undefined;
+      const beforeSnap = snapshotPage(
+        window, document as unknown as Document, session.url,
+        targetBefore, dom.networkRequests.length);
+      const networkBefore = dom.networkRequests.length;
+      const remaining = Math.max(200, deadline - Date.now());
+      const applied = await applyAction(
+        window, document, session, replayAction, replayMeta,
+        Math.min(1500, remaining),
+        {
+          opts,
+          popupsBefore: dom.popups.length,
+          domPopups: dom.popups,
+          domLiveConnections: dom.liveConnections,
+          domNetwork: dom.networkRequests,
+          networkBefore,
+          domChoosers: dom.fileChoosers,
+          choosersBefore: dom.fileChoosers.length,
+          // Replay targets resolve by fingerprint in the current
+          // document, never by checkpoint position.
+          resolveTarget: (elementId: number) => currentActionable()[elementId - 1],
+        },
+      );
+      const targetAfter = targetBefore &&
+        (document as unknown as { contains?: (n: unknown) => boolean }).contains?.(targetBefore)
+        ? targetBefore
+        : targetIndex >= 0 ? currentActionable()[targetIndex] : undefined;
+      const afterSnap = snapshotPage(
+        window, document as unknown as Document, session.url,
+        targetAfter, dom.networkRequests.length);
+      let outcome = evaluateOutcome(replayAction, beforeSnap, afterSnap, {
+        finalUrl: session.url,
+        uploadStatus: replayMeta.uploadOutcome?.status,
+        popupCount: replayMeta.popups?.length ?? 0,
+        downloadUrl: replayMeta.downloadUrl,
+        fileChooserOpened: !!replayMeta.fileChooser,
+        chooserResolved: replayMeta.chooserResolved,
+        chooserCancelled: !!replayMeta.chooserCancelled,
+        network: dom.networkRequests.slice(networkBefore),
+      });
+      // Delta grading alone under-verifies replay: the checkpoint
+      // DOM already carries the effect, so a correct replay may
+      // produce no observable delta. Read back the journal's
+      // expected state instead. Target state is required when
+      // recorded, because preState reset means a dead handler
+      // leaves it at the pre-action value and fails here.
+      if (!outcome.committed && outcome.status !== 'mismatch') {
+        const exp = entry.expected;
+        const t = afterSnap.target;
+        const targetChecks: boolean[] = [];
+        if (exp.targetState?.ariaPressed !== undefined) {
+          targetChecks.push(t?.ariaPressed === exp.targetState.ariaPressed);
+        }
+        if (exp.targetState?.ariaSelected !== undefined) {
+          targetChecks.push(t?.ariaSelected === exp.targetState.ariaSelected);
+        }
+        if (exp.targetState?.ariaExpanded !== undefined) {
+          targetChecks.push(t?.expanded === exp.targetState.ariaExpanded);
+        }
+        if (exp.targetState?.checked !== undefined) {
+          targetChecks.push(t?.checked === exp.targetState.checked);
+        }
+        const statusOk = (exp.statusAdded ?? []).length > 0 &&
+          (exp.statusAdded ?? []).every(l => afterSnap.statusLabels.includes(l));
+        const chipsOk = (exp.chipLabelsAfter ?? []).length > 0 &&
+          (exp.chipLabelsAfter ?? []).every(l => afterSnap.chipLabels.includes(l));
+        const verified = targetChecks.length > 0
+          ? targetChecks.every(Boolean)
+          : statusOk || chipsOk;
+        if (verified) {
+          outcome = {
+            ...outcome,
+            status: 'committed',
+            committed: true,
+            evidenceGrade: targetChecks.length > 0 ? 'strong' : 'moderate',
+            evidenceReasons: [
+              ...outcome.evidenceReasons,
+              'journal expected state read back after replay',
+            ],
+            warning: undefined,
+          };
+        }
+      }
+      return {
+        outcome,
+        navigatedOrSubmitted: !!applied.navigationUrl || !!applied.formPlan,
+        error: applied.error ??
+          (applied.notFound ? 'replay target not found' : undefined) ??
+          (applied.uploadOutcome?.status === 'failed'
+            ? applied.uploadOutcome.failure?.message ?? 'replay upload failed'
+            : undefined),
+      };
+    };
+
+    for (const entry of replayPlan.steps) {
+      if (partial) break;
+      const stepStart = Date.now();
+      const stepMs = () => Date.now() - stepStart;
+      if (Date.now() > deadline) {
+        stop(entry.seq, 'reconstruction time budget exceeded');
+        report.steps.push({
+          seq: entry.seq, class: entry.replay.class,
+          outcome: 'not-attempted', grade: 'none', ms: stepMs(),
+          note: 'time budget exceeded',
+        });
+        break;
+      }
+      const cls = entry.replay.class;
+
+      if (cls === 'never') {
+        // Barriers are plan boundaries, never steps. Defensive:
+        // if one reaches here, stop before it.
+        stop(entry.seq, 'barrier entry is never replayed');
+        report.steps.push({
+          seq: entry.seq, class: cls, outcome: 'barrier',
+          grade: 'strong', ms: stepMs(),
+        });
+        break;
+      }
+      if (cls === 'unknown') {
+        partial = true;
+        report.steps.push({
+          seq: entry.seq, class: cls, outcome: 'unreconstructed',
+          grade: 'none', ms: stepMs(),
+          note: entry.replay.basis,
+        });
+        continue;
+      }
+      // Already-delivered side effects need no recreation.
+      if (entry.replay.basis === 'side-effect-already-delivered' ||
+          entry.replay.basis === 'chooser-cancelled' ||
+          entry.action.type === 'scroll') {
+        report.skippedSatisfied++;
+        report.steps.push({
+          seq: entry.seq, class: cls, outcome: 'skipped-satisfied',
+          grade: 'strong', ms: stepMs(), note: entry.replay.basis,
+        });
+        continue;
+      }
+
+      const resolved = resolveEntryTarget(entry);
+      if (!resolved.el || resolved.score < 5) {
+        stop(entry.seq, `replay target absent for seq ${entry.seq} (${entry.action.type})`);
+        report.steps.push({
+          seq: entry.seq, class: cls, outcome: 'target-absent',
+          grade: 'none', ms: stepMs(),
+        });
+        break;
+      }
+      if (resolved.ambiguous) {
+        stop(entry.seq, `replay target ambiguous for seq ${entry.seq} (${entry.action.type})`);
+        report.steps.push({
+          seq: entry.seq, class: cls, outcome: 'target-ambiguous',
+          grade: 'none', ms: stepMs(),
+          note: 'identical candidates, refusing to guess',
+        });
+        break;
+      }
+
+      if (cls === 'restorative') {
+        const el = resolved.el as unknown as HTMLInputElement;
+        const current = entry.action.type === 'select'
+          ? String(el.value ?? '')
+          : String(el.value ?? '');
+        const expected = entry.expected.value ?? entry.action.value ?? '';
+        const selectedText = entry.action.type === 'select'
+          ? Array.from((resolved.el as unknown as HTMLSelectElement).options ?? [])
+              .find(o => o.selected)?.text ?? ''
+          : '';
+        if (current === expected || selectedText === expected) {
+          report.skippedSatisfied++;
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'skipped-satisfied',
+            grade: 'strong', ms: stepMs(), note: 'value read back',
+          });
+          continue;
+        }
+        const { outcome, navigatedOrSubmitted, error } =
+          await dispatchReplay(entry, resolved.index);
+        report.replayed++;
+        report.steps.push({
+          seq: entry.seq, class: cls, outcome: outcome.status,
+          grade: outcome.evidenceGrade, ms: stepMs(),
+          ...(error ? { note: error } : {}),
+        });
+        if (navigatedOrSubmitted) {
+          reconstructionDiscardAfterAct = true;
+          stop(entry.seq, 'replay produced navigation or submission, not executed');
+          break;
+        }
+        if (!outcome.committed) {
+          stop(entry.seq, `restorative replay did not verify (${outcome.status})`);
+          break;
+        }
+        continue;
+      }
+
+      if (cls === 'server-reconcile') {
+        const presence = gradePresence(entry, freshEvidence);
+        if (presence.verdict === 'present') {
+          report.reconciledPresent++;
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'reconciled-present',
+            grade: presence.grade, ms: stepMs(),
+            note: presence.reasons.join('; '),
+          });
+          continue;
+        }
+        if (presence.verdict === 'indeterminate') {
+          stop(entry.seq,
+            `server presence indeterminate for seq ${entry.seq}: ${presence.reasons.join('; ')}`);
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'presence-indeterminate',
+            grade: presence.grade, ms: stepMs(),
+            note: presence.reasons.join('; '),
+          });
+          break;
+        }
+        // Demonstrably absent: replay is the reconstruction.
+        const missingFile = (entry.action.fileIds ?? [])
+          .find(id => !opts.files?.[id]);
+        if (missingFile) {
+          stop(entry.seq, `vault file ${missingFile} unavailable for replay`);
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'vault-unavailable',
+            grade: 'none', ms: stepMs(),
+          });
+          break;
+        }
+      }
+
+      // pure-local, or server-reconcile proven absent. Reset the
+      // target DOM state to its pre-action position first: the
+      // checkpoint DOM already carries the effect, and replaying
+      // a toggle onto it would flip it back off while the JS
+      // closure starts empty.
+      if (entry.preState) {
+        const el = resolved.el;
+        const resetAttr = (name: string, value: string | undefined) => {
+          if (value === undefined) el.removeAttribute?.(name);
+          else el.setAttribute?.(name, value);
+        };
+        resetAttr('aria-pressed', entry.preState.ariaPressed);
+        resetAttr('aria-selected', entry.preState.ariaSelected);
+        resetAttr('aria-expanded', entry.preState.ariaExpanded);
+        if (entry.preState.checked !== undefined) {
+          (el as unknown as HTMLInputElement).checked = entry.preState.checked;
+        }
+        if (entry.preState.className !== undefined) {
+          el.setAttribute?.('class', entry.preState.className);
+        }
+      }
+      const { outcome, navigatedOrSubmitted, error } =
+        await dispatchReplay(entry, resolved.index);
+      report.replayed++;
+      report.steps.push({
+        seq: entry.seq, class: cls, outcome: outcome.status,
+        grade: outcome.evidenceGrade, ms: stepMs(),
+        ...(error ? { note: error } : {}),
+      });
+      if (navigatedOrSubmitted) {
+        reconstructionDiscardAfterAct = true;
+        stop(entry.seq, 'replay produced navigation or submission, not executed');
+        break;
+      }
+      if (error || !outcome.committed ||
+          (outcome.evidenceGrade !== 'strong' && outcome.evidenceGrade !== 'moderate')) {
+        stop(entry.seq,
+          `replay step did not verify (${outcome.status}, ${outcome.evidenceGrade})` +
+          (error ? `: ${error}` : ''));
+        break;
+      }
+    }
+
+    report.status = partial ? 'partial'
+      : replayPlan.barrierSeq !== null ? 'barrier'
+      : 'complete';
+    if (report.status === 'barrier') {
+      report.stoppedAtSeq = replayPlan.barrierSeq;
+      report.stopReason = 'barrier entry is never replayed';
+    }
+  }
+
+  // If the checkpoint map showed an open dropdown and
+  // reconstruction did not already reopen it, make sure it is open
+  // again in this rebuilt page before resolving elementIds.
+  if (actions.some(a => a.elementId !== undefined)) {
+    await reopenCheckpointDropdown(window, document, session.html);
+  }
+
   const dispatchStart = Date.now();
   let executed = 0;
   for (const action of actions) {
@@ -1926,6 +2490,16 @@ async function performActSequenceInner(
 
     const targetBefore = action.elementId !== undefined
       ? resolve(action.elementId) : undefined;
+    if (targetBefore) {
+      actionMeta.journalFingerprint = fingerprintOf(targetBefore);
+      actionMeta.journalPreState = targetStateOf(targetBefore);
+      const tTag = targetBefore.tagName?.toLowerCase();
+      const tType = (targetBefore.getAttribute?.('type') ?? '').toLowerCase();
+      const inForm = !!(targetBefore as unknown as HTMLButtonElement).form;
+      actionMeta.submitControl = inForm && (
+        (tTag === 'button' && (tType === 'submit' || !targetBefore.getAttribute?.('type'))) ||
+        (tTag === 'input' && (tType === 'submit' || tType === 'image')));
+    }
     const beforeSnap = snapshotPage(
       window, document as unknown as Document, session.url, targetBefore, dom.networkRequests.length);
 
@@ -1957,6 +2531,14 @@ async function performActSequenceInner(
           dom.networkRequests.length),
       };
       if (applied.navigationUrl) actionMeta.outcomeNavigationUrl = applied.navigationUrl;
+      if (applied.formPlan) actionMeta.formAttempted = true;
+      if (!actionMeta.journalFingerprint && actionMeta.elementId !== undefined) {
+        const resolvedEl = interactiveElements(document)[actionMeta.elementId - 1];
+        if (resolvedEl) {
+          actionMeta.journalFingerprint = fingerprintOf(resolvedEl);
+          actionMeta.journalPreState = targetStateOf(resolvedEl);
+        }
+      }
     }
     if (applied.notFound) {
       discardLivePage();

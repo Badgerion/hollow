@@ -22,9 +22,10 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
   const verdict = await checkRateLimit(req, 'act');
   if (!verdict.allowed) return rateLimitResponse('act', verdict);
   let body: {
-    actions?: { type: string; elementId?: number; value?: string; url?: string; useChosenId?: boolean }[];
+    actions?: { type: string; elementId?: number; value?: string; url?: string; useChosenId?: boolean; replayClass?: string }[];
     expectedVersion?: number;
     idempotencyKey?: string;
+    reconstruct?: boolean;
   };
   try { body = await req.json(); } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
@@ -42,7 +43,8 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
   if (found instanceof NextResponse) return found;
   try {
     const outcome = await tabActSequence(
-      found.profile, found.tab, body.actions, body.expectedVersion, body.idempotencyKey,
+      found.profile, found.tab, body.actions as never, body.expectedVersion, body.idempotencyKey,
+      typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined,
     );
     return NextResponse.json(
       { ...outcome.payload, tab: publicTab(found.tab) },

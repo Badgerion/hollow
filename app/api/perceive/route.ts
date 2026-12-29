@@ -11,6 +11,7 @@ export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from 'next/server';
 import { perceive } from '@/lib/hollow/pipeline';
+import { reconstructSession } from '@/lib/hollow/act';
 import type { PerceiveRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
 import { urlLiteralBlockReason } from '@/lib/hollow/ssrf';
@@ -46,6 +47,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    if (body.reconstruct === true && body.sessionId && !body.html && !body.url) {
+      const outcome = await reconstructSession(body.sessionId, body.expectedVersion);
+      return NextResponse.json(outcome.payload, {
+        status: outcome.status,
+        headers: { 'Timing-Allow-Origin': '*', ...verdict.headers },
+      });
+    }
     const result = await perceive({
       url: body.url,
       sessionId: body.sessionId,

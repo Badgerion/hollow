@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'crypto';
 import { perceive } from './pipeline';
-import { performAct, performActSequence, actionFileIds, type ActMeta } from './act';
+import { performAct, performActSequence, reconstructSession, actionFileIds, type ActMeta } from './act';
 import { loadSession } from './session';
 import { buildDOM } from './dom';
 import { fetchDownload } from './downloads';
@@ -133,8 +133,9 @@ function registerObservedConnections(tab: Tab, observed: LiveConnectionRecord[] 
 /** Resolve vault files for set-file actions and prior selections. */
 async function resolveVaultFiles(
   profile: Profile, tab: Tab, actions: TabAction[],
+  journalFileIds: string[] = [],
 ): Promise<Record<string, VaultFile>> {
-  const wanted = new Set<string>();
+  const wanted = new Set<string>(journalFileIds);
   for (const action of actions) {
     if (['set-file', 'upload', 'drop-file', 'chooser-resolve'].includes(action.type)) {
       for (const fileId of actionFileIds(action as ActAction)) wanted.add(fileId);
@@ -161,8 +162,30 @@ async function resolveVaultFiles(
 export async function tabPerceive(
   profile: Profile,
   tab: Tab,
-  opts: { url?: string; expectedVersion?: number; includeDomDelta?: boolean },
+  opts: { url?: string; expectedVersion?: number; includeDomDelta?: boolean; reconstruct?: boolean },
 ): Promise<HollowPerceiveResult & { openedTabs?: ReturnType<typeof publicTab>[] }> {
+  if (opts.reconstruct === true && !opts.url) {
+    const session = await loadSession(tab.sessionId);
+    const outcome = await reconstructSession(tab.sessionId, opts.expectedVersion, {
+      settings: profile.settings,
+      storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
+      storageForUrl: (url) => partitionFor(profile, url),
+      files: await resolveVaultFiles(profile, tab, [],
+        (session?.journal?.entries ?? []).flatMap(e => e.action.fileIds ?? [])),
+      fileSelections: tab.fileSelections,
+      keeperKey: `profile:${profile.profileId}:tab:${tab.tabId}`,
+    });
+    if (outcome.status !== 200) {
+      throw Object.assign(
+        new Error(String(outcome.payload.error ?? 'Reconstruction failed')),
+        { status: outcome.status });
+    }
+    const stateVersion = typeof outcome.payload.stateVersion === 'number'
+      ? outcome.payload.stateVersion : tab.stateVersion;
+    await afterAction(profile, tab, tab.currentUrl ?? '', stateVersion, 'act',
+      outcome.storageHarvests ?? []);
+    return outcome.payload as unknown as HollowPerceiveResult;
+  }
   const url = opts.url ?? tab.currentUrl ?? undefined;
   if (!url) {
     throw Object.assign(new Error('Tab has no current URL. Pass `url` to navigate.'), { status: 400 });
@@ -478,6 +501,7 @@ export async function tabAct(
   tab: Tab,
   action: TabAction,
   expectedVersion?: number,
+  reconstruct?: boolean,
 ): Promise<TabActOutcome> {
   await assertTabCapability(profile, tab, action.type);
   const unauthorized = unauthorizedFileOutcome(profile, action);
@@ -527,10 +551,12 @@ export async function tabAct(
     settings: profile.settings,
     storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
     storageForUrl: (url) => partitionFor(profile, url),
-    files: await resolveVaultFiles(profile, tab, [action]),
+    files: await resolveVaultFiles(profile, tab, [action],
+      (session?.journal?.entries ?? []).flatMap(e => e.action.fileIds ?? [])),
     fileSelections: tab.fileSelections,
     pendingChooser: tab.pendingChooser ?? undefined,
     keeperKey: `profile:${profile.profileId}:tab:${tab.tabId}`,
+    reconstruct,
   });
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
 
@@ -596,6 +622,7 @@ export async function tabActSequence(
   rawActions: TabAction[],
   expectedVersion?: number,
   idempotencyKey?: string,
+  reconstruct?: boolean,
 ): Promise<TabActOutcome> {
   if (!Array.isArray(rawActions) || rawActions.length === 0 || rawActions.length > 20) {
     return { status: 400, payload: { error: 'actions must contain 1 to 20 actions' } };
@@ -647,9 +674,11 @@ export async function tabActSequence(
       settings: profile.settings,
       storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
       storageForUrl: (url) => partitionFor(profile, url),
-      files: await resolveVaultFiles(profile, tab, actions),
+      files: await resolveVaultFiles(profile, tab, actions,
+        (session?.journal?.entries ?? []).flatMap(e => e.action.fileIds ?? [])),
       fileSelections: tab.fileSelections,
       keeperKey: `profile:${profile.profileId}:tab:${tab.tabId}`,
+      reconstruct,
     },
   );
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };

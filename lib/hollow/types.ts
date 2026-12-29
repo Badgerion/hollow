@@ -273,6 +273,9 @@ export interface StorageHarvest extends StorageSnapshot {
   indexedDBReport?: IndexedDBReport;
 }
 
+import type { JournalState, JournalEntry, ReconstructionReport, ReplayClass } from './journal';
+export type { JournalState, JournalEntry, ReconstructionReport, ReplayClass };
+
 // ─── Session ─────────────────────────────────────────────────────────────────
 
 export interface SessionState {
@@ -297,6 +300,9 @@ export interface SessionState {
   timings?: PipelineTimings;
   /** Per-session cookie jar, captured from Set-Cookie on pipeline fetches. */
   cookies?: StoredCookie[];
+  /** Interaction journal for selective replay reconstruction. Lives
+   * inside the checkpoint, same isolation and retention. */
+  journal?: JournalState;
 }
 
 // ─── Pipeline Result ─────────────────────────────────────────────────────────
@@ -381,6 +387,8 @@ export interface HollowPerceiveResult {
   actionableCount: number;
   tokenEstimate: number;
   timings?: PipelineTimings;
+  /** Selective replay reconstruction summary, when it ran. */
+  reconstruction?: ReconstructionReport;
 }
 
 // ─── API Request / Response ───────────────────────────────────────────────────
@@ -427,6 +435,18 @@ export interface PerceiveRequest {
    * (v2 tab path). Presence (even empty) enables harvest in the result.
    */
   storage?: StorageSnapshot;
+  /**
+   * Internal only: journal entries from the act that produced this
+   * checkpoint, appended atomically with the checkpoint save.
+   */
+  journalAppend?: JournalEntry[];
+  /**
+   * Reconstruct JS-held state from the interaction journal before
+   * perceiving: true forces rebuild plus selective replay, false
+   * returns raw checkpoint state. Default perceives do not
+   * reconstruct; acts reconstruct on keeper miss by default.
+   */
+  reconstruct?: boolean;
 }
 
 /**
@@ -483,6 +503,13 @@ export interface ActAction {
    * than one file with a structured too-many-files failure.
    */
   fileIds?: string[];
+  /**
+   * Replay class override for selective reconstruction. May only
+   * raise caution above the observed class (pure-local or
+   * restorative to server-reconcile to never); lowering caution
+   * below the observed evidence is rejected.
+   */
+  replayClass?: ReplayClass;
 }
 
 export interface ActRequest {
@@ -491,4 +518,7 @@ export interface ActRequest {
   expectedVersion?: number;
   action: ActAction;
   intervention?: string;
+  /** true forces journal reconstruction before the act, false
+   * disables reconstruction on keeper miss. */
+  reconstruct?: boolean;
 }

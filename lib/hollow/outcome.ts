@@ -72,6 +72,8 @@ export interface TargetSnapshot {
   selectedValue?: string;
   expanded?: string;
   ariaSelected?: string;
+  ariaPressed?: string;
+  className?: string;
   /** aria-activedescendant id: keyboard highlight position in a listbox. */
   activeDescendant?: string;
   isOption: boolean;
@@ -189,6 +191,10 @@ function snapshotTarget(el: El, pageUrl: string): TargetSnapshot {
   if (expanded !== null && expanded !== undefined) snap.expanded = expanded;
   const ariaSelected = el.getAttribute?.('aria-selected');
   if (ariaSelected !== null && ariaSelected !== undefined) snap.ariaSelected = ariaSelected;
+  const ariaPressed = el.getAttribute?.('aria-pressed');
+  if (ariaPressed !== null && ariaPressed !== undefined) snap.ariaPressed = ariaPressed;
+  const className = el.getAttribute?.('class');
+  if (className) snap.className = clip(className, 200);
   const activeDescendant = el.getAttribute?.('aria-activedescendant');
   if (activeDescendant) snap.activeDescendant = activeDescendant;
   if (type === 'file') snap.fileCount = el.files?.length ?? 0;

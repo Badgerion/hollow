@@ -16,7 +16,7 @@ import { urlLiteralBlockReason } from '@/lib/hollow/ssrf';
 export async function POST(req: NextRequest, { params }: { params: { tabId: string } }): Promise<NextResponse> {
   const verdict = await checkRateLimit(req, 'perceive');
   if (!verdict.allowed) return rateLimitResponse('perceive', verdict);
-  let body: { url?: string; expectedVersion?: number; includeDomDelta?: boolean } = {};
+  let body: { url?: string; expectedVersion?: number; includeDomDelta?: boolean; reconstruct?: boolean } = {};
   try { body = await req.json(); } catch { /* url optional */ }
   if (body.url) {
     const block = urlLiteralBlockReason(body.url);

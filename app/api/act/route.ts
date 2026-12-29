@@ -37,7 +37,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    const outcome = await performAct(body.sessionId, body.action, body.expectedVersion, body.intervention);
+    const outcome = await performAct(body.sessionId, body.action, body.expectedVersion, body.intervention,
+      { reconstruct: typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined });
     return NextResponse.json(outcome.payload, { status: outcome.status, headers: verdict.headers });
   } catch (err) {
     if (err instanceof SessionVersionConflictError) {

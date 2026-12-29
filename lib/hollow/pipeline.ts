@@ -32,6 +32,7 @@ import { detectChallenge } from './challenge';
 import { detectErrorState, applyErrorStateCap, htmlToText, type ErrorStateVerdict } from './error-state';
 import { loadSession, saveSession, newSession, bumpSession, assertExpectedVersion } from './session';
 import { getStateProvider } from './state-provider';
+import { appendJournal, buildJournalEntry } from './journal';
 import { sanitizeJar, mergeCookies, harvestDocumentCookies } from './cookies';
 import type { StoredCookie, StorageHarvest, StorageSnapshot } from './types';
 import { harvestStorage, sanitizeStorageSnapshot } from './storage';
@@ -498,7 +499,32 @@ export async function perceiveCore(req: PerceiveRequest): Promise<HollowPerceive
 
   // Every session save goes through here so the jar is dehydrated back to
   // the state provider (when one is in play) on every exit path.
+  // Interaction journal: entries from the act that produced this
+  // checkpoint append atomically with the save. A perceive that
+  // lands on a different URL than the prior checkpoint is a
+  // navigation boundary even without an act entry. Applied once:
+  // some paths save twice in one request.
+  let journalApplied = false;
   const persistSession = async (state: SessionState) => {
+    if (!state.journal && priorSession?.journal) {
+      state.journal = priorSession.journal;
+    }
+    if (!journalApplied) {
+      journalApplied = true;
+      if (req.journalAppend && req.journalAppend.length > 0) {
+        state.journal = appendJournal(state.journal, req.journalAppend);
+      } else if (priorSession && state.url !== priorSession.url &&
+          priorSession.journal && priorSession.journal.entries.length > 0) {
+        state.journal = appendJournal(state.journal, [buildJournalEntry({
+          action: { type: 'navigate', url: state.url },
+          pageUrl: state.url,
+          checkpointVersion: (priorSession.version ?? 0) + 1,
+          navigated: true,
+          formSubmitted: false,
+        })]);
+      }
+      if (priorSession) priorSession.journal = state.journal;
+    }
     const timings = await saveSession(state);
     lastStateVersion = timings.version;
     // Keep the loaded base current: some paths save twice in one request

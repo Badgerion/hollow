@@ -326,6 +326,35 @@ freeze between requests and routing is not sticky; self-hosted
 holds last the full TTL. JS-held state surviving repeat acts is
 the continuity win, faster repeat acts are the latency win.
 
+Selective replay reconstruction covers the keeper-miss case. Every
+executed act appends an interaction journal entry to the checkpoint:
+target fingerprint, preconditions, observed outcome and same-origin
+mutations (method, path template, status only; passwords never
+journaled, uploads by vault reference and filename), and a replay
+class derived from that evidence. `pure-local` entries (no mutation,
+committed) replay so the site's own JavaScript recreates its
+internal state, a seat selection in a closure or a dropdown pick.
+`restorative` field values restore and read back. `server-reconcile`
+entries (a same-origin mutation was observed, uploads included)
+check fresh server-visible state first and replay only when the
+effect is demonstrably absent; indeterminate presence stops
+reconstruction rather than risking a duplicate. `never` entries
+(submit, payment, send, delete, publish) are terminal barriers and
+are never replayed. `unknown` entries (weak evidence, password
+fills) are reported unreconstructed, never guessed. Agents may pass
+`replayClass` on an action to raise caution; lowering caution below
+observed evidence is rejected.
+
+Acts reconstruct by default on keeper miss. `reconstruct: true`
+forces rebuild plus replay, `reconstruct: false` acts on raw
+checkpoint state, and perceive with `reconstruct: true` returns the
+reconstructed map. Responses carry a `reconstruction` summary:
+status `complete`, `partial`, `skipped`, or `barrier`, planned,
+replayed, skipped-satisfied, and reconciled-present counts, per-step
+outcome and grade, and the stop reason when partial. Ambiguous
+replay targets stop reconstruction instead of guessing, and a
+checkpoint version mismatch aborts before any replay.
+
 Iframes load through hollow's own frame runtime, not the DOM
 runtime's socket stack. Every frame gets a synchronous blank
 window, so about:blank side-channel frames frameworks write into
