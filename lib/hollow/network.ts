@@ -85,6 +85,26 @@ async function assertFetchableUrl(url: string): Promise<void> {
   }
 }
 
+/**
+ * Telemetry endpoints: logging, analytics, beacons, metrics.
+ * A POST to one of these records that something happened; it does
+ * not change server state the agent must reconcile. Outcome
+ * evidence and journal classification exclude them, otherwise a
+ * fill that fires a log beacon classifies as a server mutation
+ * and reconstruction stops at presence-indeterminate forever.
+ * Segment-exact matching only, so /catalog or /login never match.
+ */
+const TELEMETRY_SEGMENT =
+  /(^|\/)(log|logs|analytics|beacon|collect|telemetry|metrics|ping|rum|vitals|csp-report|impression|impressions)(\/|$|\.)/i;
+
+export function isTelemetryUrl(url: string): boolean {
+  try {
+    return TELEMETRY_SEGMENT.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 // ─── Structured network errors ────────────────────────────────────────────────
 
 /**

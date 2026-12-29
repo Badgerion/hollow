@@ -38,6 +38,7 @@
 
 import type { ActAction, NetworkRequestRecord } from './types';
 import { listActionable } from './actionable';
+import { isTelemetryUrl } from './network';
 
 export type OutcomeStatus =
   | 'committed' | 'no-change' | 'navigated' | 'mismatch' | 'unknown';
@@ -409,7 +410,8 @@ function networkEvidence(pageUrl: string, network: NetworkRequestRecord[] | unde
   const origin = originOf(pageUrl);
   const sameOrigin = reqs.filter(r => origin && originOf(r.url) === origin);
   const mutating = sameOrigin.filter(r =>
-    ['POST', 'PUT', 'PATCH', 'DELETE'].includes((r.method ?? 'GET').toUpperCase()));
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes((r.method ?? 'GET').toUpperCase()) &&
+    !isTelemetryUrl(r.url));
   const summarize = (r: NetworkRequestRecord) => {
     let path = r.url;
     try { const u = new URL(r.url); path = u.pathname; } catch { /* keep raw */ }

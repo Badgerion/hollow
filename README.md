@@ -314,7 +314,14 @@ committed). Median target is under 3s on form pages. Rebuilding
 page scripts so real handlers exist is the latency floor on
 script-heavy pages; settle waits are quiescence-based with caps,
 so acts degrade to a partial outcome with a warning instead of
-dying at the invocation limit.
+dying at the invocation limit. A page that reports itself busy
+(`aria-busy` or a visible progressbar, the search-results shape)
+extends the settle cap, bounded at 15s, so the act returns results
+instead of checkpointing a spinner. Telemetry POSTs (log,
+analytics, beacon, collect, metrics paths) never count as
+same-origin mutation evidence in outcomes or journal
+classification: they record that an act happened, they do not
+change server state to reconcile.
 
 Repeat acts on the same tab may dispatch on a keeper-held live
 page instead of rebuilding: the live document and its JS state

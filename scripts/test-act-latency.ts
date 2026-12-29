@@ -95,6 +95,31 @@ async function main() {
   check('D delayed text in map',
     String(delayed.payload.gdgMap).includes('Saved after delay'));
 
+  // E. Search-style act: click renders a progressbar, results land
+  // after the ordinary 2.5s settle cap. Busy-aware settle must wait
+  // for the indicator to clear instead of checkpointing the spinner.
+  const searchHtml = `<html><head><title>Search</title></head><body>
+    <button id="go">Search</button><div id="out"></div>
+    <script>
+      document.getElementById('go').addEventListener('click', () => {
+        document.getElementById('out').innerHTML =
+          '<div role="progressbar" aria-label="Loading results"></div>';
+        setTimeout(() => {
+          document.getElementById('out').innerHTML =
+            '<div role="status">Result price 472</div>';
+        }, 3500);
+      });
+    </script></body></html>`;
+  const p1 = await perceiveCore({ html: searchHtml, url: 'https://example.com/search' });
+  const goId = idFor(p1.gdgMap, /\[(\d+)\] button "Search"/);
+  const searchStart = Date.now();
+  const search = await performAct(p1.sessionId, { type: 'click', elementId: goId });
+  const searchMs = Date.now() - searchStart;
+  check('E busy settle waits past ordinary cap', searchMs >= 3000, `${searchMs}ms`);
+  check('E results in map, not spinner',
+    String(search.payload.gdgMap).includes('Result price 472'),
+    String(search.payload.gdgMap).slice(0, 400));
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

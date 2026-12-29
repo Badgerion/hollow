@@ -30,6 +30,7 @@
 
 import type { ActAction, NetworkRequestRecord } from './types';
 import type { ActOutcomeReport, EvidenceGrade, PageSnapshot } from './outcome';
+import { isTelemetryUrl } from './network';
 
 export type ReplayClass =
   | 'pure-local' | 'restorative' | 'server-reconcile' | 'never' | 'unknown';
@@ -299,6 +300,10 @@ export function observedMutations(
   for (const r of network ?? []) {
     const method = (r.method ?? 'GET').toUpperCase();
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) continue;
+    // Telemetry records that an act happened; it is not server
+    // state to reconcile. Counting it made ordinary fills
+    // server-reconcile and blocked reconstruction at seq 1.
+    if (isTelemetryUrl(r.url)) { crossOriginBeacons++; continue; }
     if (origin && originOf(r.url) === origin) {
       if (mutations.length < 5) {
         mutations.push({

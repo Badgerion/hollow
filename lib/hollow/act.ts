@@ -692,6 +692,45 @@ function originOf(url: string): string | null {
  * landed), and module work drained. Debounced widgets get their
  * chance through the combobox options wait that follows.
  */
+/**
+ * A page that says it is still working: aria-busy, or a progressbar
+ * that is not display:none. Search-style acts fire an RPC, render a
+ * loading indicator, and land results seconds after DOM quiescence;
+ * settling at the first stable signature checkpoints the spinner
+ * and the results never arrive. Presence of the indicator extends
+ * the settle cap, bounded, so the act returns results or an honest
+ * budget overrun instead of a loading page graded as done.
+ */
+function busyIndicatorPresent(document: unknown): boolean {
+  try {
+    const doc = document as {
+      querySelectorAll?: (s: string) => ArrayLike<{
+        getAttribute?: (n: string) => string | null;
+        parentElement?: unknown;
+      }>;
+    };
+    const els = doc.querySelectorAll?.('[aria-busy="true"], [role="progressbar"]');
+    if (!els) return false;
+    for (let i = 0; i < els.length; i++) {
+      let el: { getAttribute?: (n: string) => string | null; parentElement?: unknown } | null =
+        els[i];
+      let hidden = false;
+      for (let depth = 0; el && depth < 12; depth++) {
+        const style = (el.getAttribute?.('style') ?? '').replace(/\s+/g, '');
+        if (style.includes('display:none') || style.includes('visibility:hidden')) {
+          hidden = true;
+          break;
+        }
+        el = el.parentElement as typeof el;
+      }
+      if (!hidden) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function waitSettle(
   window: { document?: { body?: { innerHTML?: string } | null } },
   capMs: number,
@@ -700,7 +739,10 @@ async function waitSettle(
   minMs = 200,
 ): Promise<void> {
   const start = Date.now();
-  const deadline = start + capMs;
+  let deadline = start + capMs;
+  // Busy pages get a longer, still bounded, settle. Only for
+  // single acts (capMs 2500); sequence steps keep their cap.
+  const busyDeadline = capMs >= 2000 ? start + 15_000 : deadline;
   let pageOrigin = '';
   try { pageOrigin = pageUrl ? new URL(pageUrl).origin : ''; } catch { /* keep empty */ }
   const signature = () => {
@@ -724,12 +766,15 @@ async function waitSettle(
         lastChangeAt = now;
       }
       const modulesPending = windowModulesPending(window as object) > 0;
+      const busy = busyIndicatorPresent(window.document);
+      if (busy && deadline < busyDeadline) deadline = busyDeadline;
       // A pending mutation is commit evidence in flight, but only
       // briefly: beacons and tracking POSTs can hang long after
-      // the real mutation landed. Time-box their veto.
-      const mutationVeto = pendingMutation() && now - start < 1500;
+      // the real mutation landed. Time-box their veto, unless the
+      // page itself reports busy, then the request is the work.
+      const mutationVeto = pendingMutation() && (busy || now - start < 1500);
       if (now - start >= minMs && now - lastChangeAt >= 200 &&
-          !mutationVeto && !modulesPending) return;
+          !mutationVeto && !modulesPending && !busy) return;
     }
   } catch { /* ignore */ }
 }

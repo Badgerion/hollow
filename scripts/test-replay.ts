@@ -21,7 +21,7 @@ import { performAct, performActSequence, reconstructSession } from '../lib/hollo
 import { loadSession } from '../lib/hollow/session';
 import { invalidateLivePage } from '../lib/hollow/live-keeper';
 import {
-  appendJournal, buildJournalEntry, classifyReplay, gradePresence,
+  appendJournal, buildJournalEntry, classifyReplay, gradePresence, observedMutations,
   planReconstruction, resolveReplayClass, resolveReplayTarget,
   templatePath, type JournalEntry,
 } from '../lib/hollow/journal';
@@ -73,6 +73,21 @@ function unitTests() {
     classifyReplay({ action: { type: 'set-file', fileIds: ['f1'] }, outcome: committed, mutations: [], navigated: false, formSubmitted: false, uploadStatus: 'verified' }).class === 'server-reconcile');
   check('enter key is unknown',
     classifyReplay({ action: { type: 'key', key: 'Enter' }, outcome: committed, mutations: [], navigated: false, formSubmitted: false }).class === 'unknown');
+  // Telemetry POSTs are not server state: a fill firing a log
+  // beacon must not classify server-reconcile.
+  const tele = observedMutations('https://example.com/flights', [
+    { method: 'POST', url: 'https://example.com/log', status: 200, via: 'fetch' as const, route: 'fetch' as const, at: 0 },
+    { method: 'POST', url: 'https://example.com/analytics/collect', status: 200, via: 'fetch' as const, route: 'fetch' as const, at: 0 },
+  ]);
+  check('telemetry excluded from mutations', tele.mutations.length === 0,
+    JSON.stringify(tele));
+  const real = observedMutations('https://example.com/flights', [
+    { method: 'POST', url: 'https://example.com/log', status: 200, via: 'fetch' as const, route: 'fetch' as const, at: 0 },
+    { method: 'POST', url: 'https://example.com/cart/add', status: 200, via: 'fetch' as const, route: 'fetch' as const, at: 0 },
+    { method: 'POST', url: 'https://example.com/catalog/search', status: 200, via: 'fetch' as const, route: 'fetch' as const, at: 0 },
+  ]);
+  check('state mutations kept, catalog not telemetry', real.mutations.length === 2,
+    JSON.stringify(real));
 
   console.log('unit: override and templating');
   check('override upward accepted',
