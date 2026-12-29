@@ -95,7 +95,7 @@ async function assertFetchableUrl(url: string): Promise<void> {
  * Segment-exact matching only, so /catalog or /login never match.
  */
 const TELEMETRY_SEGMENT =
-  /(^|\/)(log|logs|analytics|beacon|collect|telemetry|metrics|ping|rum|vitals|csp-report|impression|impressions)(\/|$|\.)/i;
+  /(^|\/)(log|logs|analytics|beacon|collect|telemetry|metrics|ping|rum|vitals|csp-report|jserror|impression|impressions)(\/|$|\.)/i;
 
 export function isTelemetryUrl(url: string): boolean {
   try {

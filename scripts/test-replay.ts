@@ -88,6 +88,10 @@ function unitTests() {
   ]);
   check('state mutations kept, catalog not telemetry', real.mutations.length === 2,
     JSON.stringify(real));
+  check('combobox fill with suggest RPC stays pure-local',
+    classifyReplay({ action: { type: 'fill', value: 'Vic' }, outcome: committed, mutations: [{ method: 'POST', path: '/rpc/suggest' }], navigated: false, formSubmitted: false, isCombobox: true }).class === 'pure-local');
+  check('plain fill with autosave stays restorative',
+    classifyReplay({ action: { type: 'fill', value: 'Ada' }, outcome: committed, mutations: [{ method: 'POST', path: '/draft' }], navigated: false, formSubmitted: false, inputType: 'text' }).class === 'restorative');
 
   console.log('unit: override and templating');
   check('override upward accepted',

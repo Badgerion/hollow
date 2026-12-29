@@ -381,9 +381,12 @@ export function classifyReplay(input: ClassificationInput): { class: ReplayClass
     if ((action.value ?? '').length > JOURNAL_MAX_VALUE) {
       return { class: 'unknown', basis: 'value-too-large-to-journal' };
     }
-    if (mutations.length > 0) {
-      return { class: 'server-reconcile', basis: 'observed-mutation' };
-    }
+    // Mutations during typing are suggest queries or autosave of
+    // the same value. Replaying the fill recreates that value and
+    // cannot duplicate a server effect, so typing never raises to
+    // server-reconcile. Presence checks on a fresh page can never
+    // prove a typed value, which previously blocked reconstruction
+    // at the first combobox fill of every search form.
     if (input.isCombobox) {
       // Typed text alone is not the state: replaying the typing
       // resurfaces the options the pick depends on.
