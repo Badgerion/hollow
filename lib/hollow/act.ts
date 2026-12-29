@@ -2515,8 +2515,16 @@ async function performActSequenceInner(
         stop(entry.seq, 'replay produced navigation or submission, not executed');
         break;
       }
-      if (error || !outcome.committed ||
-          (outcome.evidenceGrade !== 'strong' && outcome.evidenceGrade !== 'moderate')) {
+      // Combobox typing replay grades mismatch when the page clears
+      // the typed value and surfaces options instead. Options in
+      // evidence prove the typing landed; the following pick is
+      // the step that must commit.
+      const comboboxTypingVerified = entry.action.type === 'fill' &&
+        Array.isArray(outcome.evidence?.surfacedOptions) &&
+        (outcome.evidence.surfacedOptions as unknown[]).length > 0;
+      if (error || (!outcome.committed && !comboboxTypingVerified) ||
+          (!comboboxTypingVerified &&
+           outcome.evidenceGrade !== 'strong' && outcome.evidenceGrade !== 'moderate')) {
         stop(entry.seq,
           `replay step did not verify (${outcome.status}, ${outcome.evidenceGrade})` +
           (error ? `: ${error}` : ''));
