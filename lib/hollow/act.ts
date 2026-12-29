@@ -2112,7 +2112,11 @@ async function performActSequenceInner(
       steps: [],
     };
     reconstructionReport = report;
-    const deadline = Date.now() + ACT_BUDGET_MS;
+    // Reconstruction budget is separate from the 8s act budget:
+    // a fresh presence load on a script-heavy page can consume
+    // that alone. 20s keeps the whole invocation well inside the
+    // platform limit while degrading to partial, never timeout.
+    const deadline = Date.now() + 20_000;
     let partial = false;
     const stop = (seq: number, reason: string) => {
       partial = true;
