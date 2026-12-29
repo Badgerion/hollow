@@ -258,6 +258,20 @@ async function main() {
     (dom.window as Any).happyDOM.close();
   }
 
+  {
+    // SSR-rich perceive skips external subresources, but a
+    // same-origin frame document is page content and still loads.
+    const buttons = Array.from({ length: 20 }, (_, i) =>
+      `<button>Main ${i}</button>`).join('');
+    const dom = await buildDOM(
+      `<html><body>${buttons}<iframe src="${base}/frame"></iframe></body></html>`,
+      `${base}/page`, { externalResources: 'auto' });
+    await sleep(300);
+    check('same-origin frame loads on SSR-rich perceive',
+      dom.frames[0]?.status === 'loaded', JSON.stringify(dom.frames));
+    (dom.window as Any).happyDOM.close();
+  }
+
   server.close();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

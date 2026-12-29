@@ -641,11 +641,15 @@ export class IframeRuntime {
       return;
     }
 
-    if (!this.opts.loadExternal) {
+    if (!this.opts.loadExternal && target.origin !== parentOrigin) {
+      // SSR-rich perceives skip external subresources for latency.
+      // Same-origin frame documents still load (their content is
+      // page content an agent may need to act on); cross-origin
+      // frames wait for an act rebuild, which loads externals.
       record.status = 'skipped-external-policy';
       record.reason = 'external resources skipped for this perceive; act rebuild loads frames';
       record.origin = opaque ? null : target.origin;
-      record.access = !opaque && target.origin === parentOrigin;
+      record.access = false;
       this.fireLoad(record, 'load');
       return;
     }

@@ -782,7 +782,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         sameOriginAsPage = new URL(childUrl).origin === new URL(url).origin;
       } catch { /* srcdoc and blank inherit through cookies option */ }
       const result = await buildDOM(childHtml, childUrl, {
-        externalResources: mode,
+        externalResources: loadExternal ? mode : 'none',
         externalCss: options.externalCss,
         settleProfile: options.settleProfile,
         cookies: childOpts.cookies,
