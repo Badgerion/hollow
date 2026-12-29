@@ -39,7 +39,7 @@ import { listActionable } from './actionable';
 import { windowModulesPending } from './modules';
 import type { NetworkRequestRecord } from './types';
 import {
-  snapshotPage, evaluateOutcome, outcomeWarning,
+  snapshotPage, evaluateOutcome, outcomeWarning, probeValueOf,
   type ActOutcomeReport, type PageSnapshot,
 } from './outcome';
 import {
@@ -2197,6 +2197,7 @@ async function performActSequenceInner(
       };
       const replayMeta: ActMeta = { actionType: replayType };
       const targetBefore = targetIndex >= 0 ? currentActionable()[targetIndex] : undefined;
+      const probeBefore = probeValueOf(targetBefore);
       const beforeSnap = snapshotPage(
         window, document as unknown as Document, session.url,
         targetBefore, dom.networkRequests.length);
@@ -2225,7 +2226,7 @@ async function performActSequenceInner(
         : targetIndex >= 0 ? currentActionable()[targetIndex] : undefined;
       const afterSnap = snapshotPage(
         window, document as unknown as Document, session.url,
-        targetAfter, dom.networkRequests.length);
+        targetAfter, dom.networkRequests.length, probeBefore);
       let outcome = evaluateOutcome(replayAction, beforeSnap, afterSnap, {
         finalUrl: session.url,
         uploadStatus: replayMeta.uploadOutcome?.status,
@@ -2506,6 +2507,7 @@ async function performActSequenceInner(
         (tTag === 'button' && (tType === 'submit' || !targetBefore.getAttribute?.('type'))) ||
         (tTag === 'input' && (tType === 'submit' || tType === 'image')));
     }
+    const probeBefore = probeValueOf(targetBefore);
     const beforeSnap = snapshotPage(
       window, document as unknown as Document, session.url, targetBefore, dom.networkRequests.length);
 
@@ -2534,7 +2536,7 @@ async function performActSequenceInner(
       actionMeta.outcomeSnapshots = {
         before: beforeSnap,
         after: snapshotPage(window, document as unknown as Document, session.url, targetAfter,
-          dom.networkRequests.length),
+          dom.networkRequests.length, probeBefore),
       };
       if (applied.navigationUrl) actionMeta.outcomeNavigationUrl = applied.navigationUrl;
       if (applied.formPlan) actionMeta.formAttempted = true;

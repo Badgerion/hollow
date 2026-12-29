@@ -292,7 +292,63 @@ function renderContainer(el: ElementLayout, indent: string, lines: string[], str
 const LEAF_TEXT_TAGS = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'td', 'th', 'label',
   'span', 'div', 'output', 'figcaption', 'blockquote', 'dt', 'dd',
+  // Small inline leaves carry real content: bylines, timestamps,
+  // prices, emphasized fragments. A leaf allowlist without them
+  // silently drops exactly the short text that attributes the
+  // long text around it.
+  'small', 'strong', 'em', 'b', 'i', 'code', 'time', 'cite', 'q',
+  'abbr', 'mark', 'sub', 'sup', 'a', 'summary', 'caption', 'legend',
+  'address', 'dfn', 'kbd', 'samp', 'var', 'data', 'bdi', 'bdo',
 ]);
+
+/** Inline formatting elements: text inside them is one reading unit
+ * with the direct text around them, in document order. */
+const INLINE_TEXT_TAGS = new Set([
+  'span', 'small', 'strong', 'em', 'b', 'i', 'code', 'time', 'cite',
+  'q', 'abbr', 'mark', 'sub', 'sup', 'a', 'dfn', 'kbd', 'samp',
+  'var', 'data', 'bdi', 'bdo', 'label', 'output',
+]);
+
+function emitLeafText(el: ElementLayout, indent: string, lines: string[], raw: string): boolean {
+  if (leafTextLines >= MAX_LEAF_TEXT_LINES || leafTextChars >= MAX_LEAF_TEXT_CHARS_TOTAL) {
+    return false;
+  }
+  const budget = Math.min(MAX_LEAF_TEXT_CHARS_PER_LINE, MAX_LEAF_TEXT_CHARS_TOTAL - leafTextChars);
+  const text = raw.slice(0, budget).replace(/"/g, "'");
+  if (text.length < 2) return false;
+  leafTextLines++;
+  leafTextChars += text.length;
+  lines.push(`${indent}${el.tag} "${text}"`);
+  return true;
+}
+
+function fullTextOf(el: ElementLayout): string {
+  return ((el.element as { textContent?: string } | undefined)?.textContent ?? el.text)
+    .replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Mixed content: direct text beside inline element children, such
+ * as a byline span wrapping a small element, or a tags div wrapping
+ * href-less anchors. Rendering only childless leaves dropped both
+ * the direct text and the nested leaf. When every descendant is
+ * inline formatting and none is actionable or hidden, the whole
+ * subtree is one reading unit: emit its full text once, in order,
+ * instead of fragments. Longer subtrees fall through to per-child
+ * rendering so nothing truncates silently.
+ */
+function collapsibleInlineText(el: ElementLayout): string | null {
+  if (el.children.length === 0 || !LEAF_TEXT_TAGS.has(el.tag)) return null;
+  const stack = [...el.children];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.isActionable || node.hidden || !INLINE_TEXT_TAGS.has(node.tag)) return null;
+    stack.push(...node.children);
+  }
+  const full = fullTextOf(el);
+  if (full.length < 2 || full.length > MAX_LEAF_TEXT_CHARS_PER_LINE) return null;
+  return full;
+}
 
 function renderTree(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
   if (el.hidden && !el.isActionable) {
@@ -313,18 +369,23 @@ function renderTree(el: ElementLayout, indent: string, lines: string[], structur
   // lives in exactly these leaves. Emit capped, so token cost stays
   // bounded on text-heavy pages.
   if (el.children.length === 0 && el.text && el.text.length >= 2 &&
-      LEAF_TEXT_TAGS.has(el.tag) && leafTextLines < MAX_LEAF_TEXT_LINES &&
-      leafTextChars < MAX_LEAF_TEXT_CHARS_TOTAL) {
-    // el.text is capped at 80 chars upstream (dom.ts getVisibleText);
-    // the leaf's own textContent carries the full sentence.
-    const full = ((el.element as { textContent?: string } | undefined)?.textContent ?? el.text)
-      .replace(/\s+/g, ' ').trim();
-    const budget = Math.min(MAX_LEAF_TEXT_CHARS_PER_LINE, MAX_LEAF_TEXT_CHARS_TOTAL - leafTextChars);
-    const text = (full.length >= 2 ? full : el.text).slice(0, budget).replace(/"/g, "'");
-    leafTextLines++;
-    leafTextChars += text.length;
-    lines.push(`${indent}${el.tag} "${text}"`);
-    return;
+      LEAF_TEXT_TAGS.has(el.tag)) {
+    // el.text is capped upstream (dom.ts getVisibleText); the
+    // leaf's own textContent carries the full sentence.
+    const full = fullTextOf(el);
+    if (emitLeafText(el, indent, lines, full.length >= 2 ? full : el.text)) return;
+  }
+  // Mixed inline content collapses to one ordered line. This is
+  // the byline/tags shape: direct text plus small inline leaves.
+  const inlineText = collapsibleInlineText(el);
+  if (inlineText && emitLeafText(el, indent, lines, inlineText)) return;
+  // Direct text beside element children (a paragraph introducing a
+  // link, a label wrapping a field) is content, not structure.
+  // Emit it before the children; children render their own text,
+  // so nothing duplicates.
+  if (el.children.length > 0 && el.text && el.text.length >= 2 &&
+      LEAF_TEXT_TAGS.has(el.tag)) {
+    emitLeafText(el, indent, lines, el.text);
   }
   renderContainer(el, indent, lines, structureOnly, pruned);
 }

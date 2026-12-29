@@ -39,6 +39,11 @@ const LANDMARK_TAGS = new Set([
 const LEAF_TEXT_TAGS = new Set([
   'p', 'li', 'td', 'th', 'label', 'span', 'div', 'output',
   'figcaption', 'blockquote', 'dt', 'dd',
+  // Small inline leaves (bylines, timestamps, prices) are content;
+  // pruning them out of layout must not follow from tag size.
+  'small', 'strong', 'em', 'b', 'i', 'code', 'time', 'cite', 'q',
+  'abbr', 'mark', 'sub', 'sup', 'summary', 'caption', 'legend',
+  'address', 'dfn', 'kbd', 'samp', 'var', 'data', 'bdi', 'bdo',
 ]);
 
 export interface PrunePlan {

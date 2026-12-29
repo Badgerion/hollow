@@ -328,6 +328,76 @@ async function main() {
   check('G same-page act is not blamed for pre-existing error state',
     alreadyError.status === 'committed', JSON.stringify(alreadyError));
 
+  // H. Item creation: Enter in an add-item input creates a list
+  // item and clears the input, no status label, no mutation.
+  // Delta grading alone called this weak unknown.
+  console.log('H item creation');
+  const todoHtml = `<html><body>
+    <label for="new">What needs doing?</label>
+    <input id="new" type="text">
+    <ul id="list"><li><div><label>Existing task</label></div></li></ul>
+    <script>
+      document.getElementById('new').addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        const v = e.target.value.trim();
+        if (!v) return;
+        const li = document.createElement('li');
+        li.innerHTML = '<div><label></label></div>';
+        li.querySelector('label').textContent = v;
+        document.getElementById('list').appendChild(li);
+        e.target.value = '';
+      });
+    </script></body></html>`;
+  const h0 = await perceiveCore({ html: todoHtml, url: 'https://example.com/todos', includeDomDelta: false });
+  const newId = idFor(h0.gdgMap, /\[(\d+)\] input:text/);
+  check('H input id resolved', newId > 0, h0.gdgMap.slice(0, 500));
+  await performAct(h0.sessionId, { type: 'fill', elementId: newId, value: 'Buy milk' });
+  const enter = await performAct(h0.sessionId, { type: 'key', elementId: newId, key: 'Enter' });
+  const eo = outcomeOf(enter);
+  check('H Enter item creation committed strong',
+    eo.status === 'committed' && eo.committed && eo.evidenceGrade === 'strong' &&
+    (eo.evidence.itemCreation as { value?: string; inputCleared?: boolean } | undefined)?.value === 'Buy milk' &&
+    (eo.evidence.itemCreation as { inputCleared?: boolean } | undefined)?.inputCleared === true &&
+    String(enter.payload.gdgMap).includes('Buy milk'),
+    JSON.stringify(eo));
+  // Duplicate value: a second identical item still counts, the
+  // matching count increases even though the value pre-existed.
+  await performAct(h0.sessionId, { type: 'fill', elementId: newId, value: 'Buy milk' });
+  const enter2 = await performAct(h0.sessionId, { type: 'key', elementId: newId, key: 'Enter' });
+  const eo2 = outcomeOf(enter2);
+  check('H duplicate item creation still committed strong',
+    eo2.status === 'committed' && eo2.evidenceGrade === 'strong' &&
+    ((eo2.evidence.itemCreation as { matchingItemsAfter?: number } | undefined)?.matchingItemsAfter ?? 0) >
+    ((eo2.evidence.itemCreation as { matchingItemsBefore?: number } | undefined)?.matchingItemsBefore ?? 0),
+    JSON.stringify(eo2));
+
+  // Guards, pure: value pre-existing with no increase, and
+  // substring-only rotating content, never commit. Item appearing
+  // without the input clearing grades moderate at most.
+  const keySnap = (value: string, matching: number, targetValue: string): PageSnapshot => snap({
+    textHash: 5, stableTextHash: 5,
+    target: { tag: 'input', type: 'text', role: '', label: 'New',
+      value: targetValue, isOption: false, isCombobox: false },
+    itemProbe: { value, matchingItems: matching },
+  });
+  const noIncrease = evaluateOutcome({ type: 'key', elementId: 1, key: 'Enter' },
+    keySnap('Buy milk', 3, 'Buy milk'),
+    { ...keySnap('Buy milk', 3, ''), textHash: 9, stableTextHash: 9 });
+  check('H pre-existing value with no increase is not item creation',
+    noIncrease.status === 'unknown' && noIncrease.evidenceGrade === 'weak',
+    JSON.stringify(noIncrease));
+  const notCleared = evaluateOutcome({ type: 'key', elementId: 1, key: 'Enter' },
+    keySnap('Buy milk', 0, 'Buy milk'),
+    keySnap('Buy milk', 3, 'Buy milk'));
+  check('H item without input clearing grades moderate',
+    notCleared.status === 'committed' && notCleared.evidenceGrade === 'moderate',
+    JSON.stringify(notCleared));
+  const oneChar = evaluateOutcome({ type: 'key', elementId: 1, key: 'Enter' },
+    keySnap('x', 0, 'x'), keySnap('x', 1, ''));
+  check('H one-char value grades moderate at most',
+    oneChar.status === 'committed' && oneChar.evidenceGrade === 'moderate',
+    JSON.stringify(oneChar));
+
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }

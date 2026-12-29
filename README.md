@@ -297,7 +297,12 @@ options cannot be clicked, the `key` action is the keyboard commit
 path: `{ "type": "key", "elementId": 54, "key": "ArrowDown" }` to
 highlight (aria-activedescendant movement is reported), then
 `Enter` to commit, verified by combobox value read-back with
-`selectionCommitted` in the evidence. Sequences return per-action `outcomes` plus the final
+`selectionCommitted` in the evidence. Enter in an add-item input
+verifies by item creation instead: a new item element carrying the
+exact typed value, plus the input cleared, is strong evidence in
+`itemCreation`; an item appearing while the input keeps its value
+is moderate. Exact-value appearance only, so rotating page text
+containing the value never counts. Sequences return per-action `outcomes` plus the final
 `outcome`, and a top-level `warning` appears whenever an outcome is
 `no-change`, `mismatch`, or `unknown` with a warning.
 

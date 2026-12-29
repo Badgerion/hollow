@@ -107,6 +107,14 @@ export interface PageSnapshot {
   chipLabels: string[];
   /** Pickable dropdown options with map element IDs, capped. */
   options: SurfacedOption[];
+  /**
+   * Item-creation probe: how many item-like elements carry text
+   * exactly equal to the probed input value. Enter-to-add widgets
+   * create a list item and clear the input, with no status label
+   * and no server mutation; exact-value item appearance plus a
+   * cleared input is the read-back for that shape.
+   */
+  itemProbe?: { value: string; matchingItems: number };
   target?: TargetSnapshot;
   networkCount: number;
 }
@@ -232,12 +240,63 @@ function statusLabelsOf(document: Document): string[] {
   return labels;
 }
 
+const ITEM_SELECTOR =
+  'li, [role="listitem" i], [role="option" i], [role="treeitem" i], ' +
+  'tr, [role="row" i], dt, dd, label, p, span, div';
+
+/**
+ * Count item-like elements whose whole normalized text equals the
+ * probed value exactly. Substring matches never count: rotating
+ * content that merely contains the value is not item creation.
+ * Nested wrappers of one item (li > div > label) each count, in
+ * both snapshots alike, so the before/after increase is the signal.
+ * The target and its ancestors are excluded; their text is the
+ * form around the input, not a created item.
+ */
+function countMatchingItems(
+  document: Document, target: HTMLElement | undefined, value: string,
+): number {
+  const wanted = value.replace(/\s+/g, ' ').trim();
+  if (!wanted) return 0;
+  let count = 0;
+  try {
+    const candidates = document.querySelectorAll(ITEM_SELECTOR);
+    for (const el of Array.from(candidates).slice(0, 4000)) {
+      if (target && (el === (target as unknown as Element) ||
+          (el as Element).contains?.(target as unknown as Element))) continue;
+      // Only leaf-ish carriers: an element wrapping other elements
+      // counts only when it is a list/row item in its own right.
+      const tag = (el.tagName ?? '').toLowerCase();
+      const role = (el.getAttribute?.('role') ?? '').toLowerCase();
+      const itemLike = tag === 'li' || tag === 'tr' || tag === 'dt' || tag === 'dd' ||
+        role === 'listitem' || role === 'option' || role === 'treeitem' || role === 'row';
+      if (!itemLike && el.children.length > 0) continue;
+      const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (text === wanted) count++;
+    }
+  } catch { /* probe is best effort */ }
+  return count;
+}
+
+/** Raw field value eligible for the item-creation probe. */
+export function probeValueOf(target: HTMLElement | undefined): string | undefined {
+  if (!target) return undefined;
+  const t = target as El;
+  const tag = (t.tagName ?? '').toLowerCase();
+  const type = (t.getAttribute?.('type') ?? '').toLowerCase();
+  if ((tag === 'input' || tag === 'textarea') && type !== 'password') {
+    return String(t.value ?? '');
+  }
+  return undefined;
+}
+
 export function snapshotPage(
   window: { scrollX?: number; scrollY?: number },
   document: Document,
   pageUrl: string,
   target: HTMLElement | undefined,
   networkCount: number,
+  probeValue?: string,
 ): PageSnapshot {
   let text = '';
   try { text = document.body?.textContent ?? ''; } catch { text = ''; }
@@ -290,6 +349,14 @@ export function snapshotPage(
       if (label && !chipLabels.includes(label)) chipLabels.push(label);
     }
   } catch { /* counts are best effort */ }
+  // Probe value: explicit (the caller passes the pre-act input
+  // value for the after snapshot, when the widget may have cleared
+  // it), else the target field's current value. Passwords never probe.
+  const probe = probeValue ?? probeValueOf(target);
+  const itemProbe = probe !== undefined && probe.trim()
+    ? { value: clip(probe, MAX_VALUE),
+        matchingItems: countMatchingItems(document, target, probe) }
+    : undefined;
   return {
     url: pageUrl,
     title: clip(document.title ?? '', 80),
@@ -304,6 +371,7 @@ export function snapshotPage(
     comboboxValues,
     chipLabels,
     options,
+    ...(itemProbe ? { itemProbe } : {}),
     target: target ? snapshotTarget(target as El, pageUrl) : undefined,
     networkCount,
   };
@@ -668,6 +736,32 @@ export function evaluateOutcome(
         { ...evidence, selectionCommitted: false,
           optionsBefore: before.optionCount, optionsAfter: after.optionCount },
         undefined, 'strong', ['options surfaced after key press']);
+    }
+    // Item creation: Enter in an add-item input creates a list
+    // item carrying the exact typed value and clears the input.
+    // No status label, no server mutation, so delta grading alone
+    // called this weak unknown even when the item plainly exists.
+    // Exact-value appearance is read-back, not text churn: a
+    // rotating widget containing the value as a substring, or the
+    // value already present before with no increase, never counts.
+    if (/^enter$/i.test(key) && before.itemProbe && after.itemProbe &&
+        before.itemProbe.value === after.itemProbe.value &&
+        after.itemProbe.matchingItems > before.itemProbe.matchingItems) {
+      const value = before.itemProbe.value;
+      const inputCleared = after.target !== undefined &&
+        (after.target.value ?? '') === '';
+      const strong = inputCleared && value.trim().length >= 2;
+      return report(action, before, 'committed',
+        { ...evidence,
+          itemCreation: {
+            value,
+            matchingItemsBefore: before.itemProbe.matchingItems,
+            matchingItemsAfter: after.itemProbe.matchingItems,
+            inputCleared,
+          } },
+        undefined, strong ? 'strong' : 'moderate',
+        ['new item carrying the exact input value appeared',
+          ...(inputCleared ? ['input cleared after Enter'] : [])]);
     }
     const g = gradeDelta(delta, net);
     if (g.grade === 'strong' || g.grade === 'moderate') {
