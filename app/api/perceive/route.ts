@@ -32,7 +32,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
-  if (!body.url && !body.html) {
+  if (!body.url && !body.html && !(body.reconstruct === true && body.sessionId)) {
     return NextResponse.json({ error: '`url` or `html` is required' }, { status: 400 });
   }
 
