@@ -2336,6 +2336,42 @@ async function performActSequenceInner(
         continue;
       }
 
+      // Server-reconcile presence runs before target resolution:
+      // the target may legitimately be gone because the effect
+      // already happened (an add button replaced after adding).
+      if (cls === 'server-reconcile') {
+        const presence = gradePresence(entry, freshEvidence);
+        if (presence.verdict === 'present') {
+          report.reconciledPresent++;
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'reconciled-present',
+            grade: presence.grade, ms: stepMs(),
+            note: presence.reasons.join('; '),
+          });
+          continue;
+        }
+        if (presence.verdict === 'indeterminate') {
+          stop(entry.seq,
+            `server presence indeterminate for seq ${entry.seq}: ${presence.reasons.join('; ')}`);
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'presence-indeterminate',
+            grade: presence.grade, ms: stepMs(),
+            note: presence.reasons.join('; '),
+          });
+          break;
+        }
+        const missingFile = (entry.action.fileIds ?? [])
+          .find(id => !opts.files?.[id]);
+        if (missingFile) {
+          stop(entry.seq, `vault file ${missingFile} unavailable for replay`);
+          report.steps.push({
+            seq: entry.seq, class: cls, outcome: 'vault-unavailable',
+            grade: 'none', ms: stepMs(),
+          });
+          break;
+        }
+      }
+
       const resolved = resolveEntryTarget(entry);
       if (!resolved.el || resolved.score < 5) {
         stop(entry.seq, `replay target absent for seq ${entry.seq} (${entry.action.type})`);
@@ -2391,40 +2427,6 @@ async function performActSequenceInner(
           break;
         }
         continue;
-      }
-
-      if (cls === 'server-reconcile') {
-        const presence = gradePresence(entry, freshEvidence);
-        if (presence.verdict === 'present') {
-          report.reconciledPresent++;
-          report.steps.push({
-            seq: entry.seq, class: cls, outcome: 'reconciled-present',
-            grade: presence.grade, ms: stepMs(),
-            note: presence.reasons.join('; '),
-          });
-          continue;
-        }
-        if (presence.verdict === 'indeterminate') {
-          stop(entry.seq,
-            `server presence indeterminate for seq ${entry.seq}: ${presence.reasons.join('; ')}`);
-          report.steps.push({
-            seq: entry.seq, class: cls, outcome: 'presence-indeterminate',
-            grade: presence.grade, ms: stepMs(),
-            note: presence.reasons.join('; '),
-          });
-          break;
-        }
-        // Demonstrably absent: replay is the reconstruction.
-        const missingFile = (entry.action.fileIds ?? [])
-          .find(id => !opts.files?.[id]);
-        if (missingFile) {
-          stop(entry.seq, `vault file ${missingFile} unavailable for replay`);
-          report.steps.push({
-            seq: entry.seq, class: cls, outcome: 'vault-unavailable',
-            grade: 'none', ms: stepMs(),
-          });
-          break;
-        }
       }
 
       // pure-local, or server-reconcile proven absent. Reset the
