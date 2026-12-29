@@ -766,7 +766,13 @@ async function waitSettle(
         lastChangeAt = now;
       }
       const modulesPending = windowModulesPending(window as object) > 0;
-      const busy = busyIndicatorPresent(window.document);
+      // Busy blocks settle only while work is plausibly in flight:
+      // a pending request, recent DOM change, or a grace window
+      // past the ordinary cap. A stuck spinner beside an error
+      // state must not tax every later act the full extension.
+      const busy = busyIndicatorPresent(window.document) &&
+        (pendingMutation() || now - lastChangeAt < 2500 ||
+         now - start < capMs + 2500);
       if (busy && deadline < busyDeadline) deadline = busyDeadline;
       // A pending mutation is commit evidence in flight, but only
       // briefly: beacons and tracking POSTs can hang long after
