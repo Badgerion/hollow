@@ -233,409 +233,134 @@ Perceive a result url directly (direct destination), or click its elementId.
 
 ## API
 
-**POST /api/perceive** — load a page, start or resume a session
+**POST /api/perceive**: load a page, start or resume a session
 
 ```json
-{ "url": "https://...", "sessionId": "optional", "stateId": "optional",
-  "expectedVersion": "optional" }
+{ "url": "https://...", "sessionId": "optional", "expectedVersion": "optional" }
 → { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "jsErrors" }
 ```
 
-**POST /api/act** — interact with the current page
+**POST /api/act**: interact with the current page
 
 ```json
-{
-  "sessionId": "sess:abc123",
-  "action": { "type": "click", "elementId": 3 },
-  "expectedVersion": "optional",
-  "intervention": "optional human instruction"
-}
+{ "sessionId": "sess:abc123", "action": { "type": "click", "elementId": 3 } }
 → { "sessionId", "stateVersion", "gdgMap", "confidence", "tier", "outcome", "actTimings", "execution" }
 ```
 
-Every act response carries `outcome`, commit verification read back
-after the act settles. Confidence describes map quality only, never
-whether the action worked. Branch on `outcome.committed`:
+Actions include click, fill, select, key, scroll, hover, submit, and
+download. Unknown or malformed actions return 400, never silent success.
 
-```json
-"outcome": {
-  "status": "no-change",
-  "committed": false,
-  "action": "click",
-  "elementId": 26,
-  "target": "Add to cart",
-  "evidenceGrade": "none",
-  "evidenceReasons": ["no observable change"],
-  "evidence": { "textChanged": false, "statusChanged": false,
-                "sameOriginMutations": 0, "requestsDuringAct": 4 },
-  "warning": "No observable change after this act..."
-}
-```
+### Outcome verification
 
-Statuses: `committed` (intended change verified: field value,
-checked state, selected option, corroborated page delta, same-origin
-mutating request, popup, or download), `no-change` (nothing
-observable changed, do not assume it took effect), `navigated`
-(landed at the expected destination), `mismatch` (landed somewhere
-materially different from the clicked href, landed on a challenge
-wall or error page, or a field holds a different value than
-intended), and `unknown` (evidence inconclusive, for example hover
-or a text-only page change). Every outcome carries `evidenceGrade`
-(`strong`, `moderate`, `weak`, `none`) with `evidenceReasons`:
-read-back and status-plus-mutation evidence is strong, a single
-corroborating signal is moderate, and page text changing alone is
-weak and reports `unknown`, never `committed`, because timers and
-injected widgets change text on their own. Rotating volatile text
-(numbers, times, counters) is not evidence at all. Link clicks
-report `expectedHref` against `actualUrl` with ordinary redirects
-tolerated. Autocomplete option clicks report the combobox value
-before and after, so a pick that never commits is visible instead
-of silent. A combobox fill whose dropdown opens carries
-`surfacedOptions` (elementId plus label) in the outcome evidence,
-so the pickable options are named without hunting the map. When
-options cannot be clicked, the `key` action is the keyboard commit
-path: `{ "type": "key", "elementId": 54, "key": "ArrowDown" }` to
-highlight (aria-activedescendant movement is reported), then
-`Enter` to commit, verified by combobox value read-back with
-`selectionCommitted` in the evidence. Enter in an add-item input
-verifies by item creation instead: a new item element carrying the
-exact typed value, plus the input cleared, is strong evidence in
-`itemCreation`; an item appearing while the input keeps its value
-is moderate. Exact-value appearance only, so rotating page text
-containing the value never counts. Sequences return per-action `outcomes` plus the final
-`outcome`, and a top-level `warning` appears whenever an outcome is
-`no-change`, `mismatch`, or `unknown` with a warning.
+Every act returns `outcome`, read back after the act settles. Confidence
+describes map quality only. Branch on `outcome.committed`:
 
-Every act also carries `actTimings`: load, page rebuild (parse and
-JS settle), checkpoint fingerprinting, dispatch and settle, and
-post-act perception, with `totalMs` against an 8s budget
-(`budgetExceeded` flags a slow act, outcome still says whether it
-committed). Median target is under 3s on form pages. Rebuilding
-page scripts so real handlers exist is the latency floor on
-script-heavy pages; settle waits are quiescence-based with caps,
-so acts degrade to a partial outcome with a warning instead of
-dying at the invocation limit. A page that reports itself busy
-(`aria-busy` or a visible progressbar, the search-results shape)
-extends the settle cap, bounded at 15s, so the act returns results
-instead of checkpointing a spinner. Telemetry POSTs (log,
-analytics, beacon, collect, metrics paths) never count as
-same-origin mutation evidence in outcomes or journal
-classification: they record that an act happened, they do not
-change server state to reconcile.
+- `committed`: intended change verified (field value, checked state,
+  selected option, corroborated page delta, same-origin mutation,
+  popup, or download)
+- `navigated`: landed at the expected destination
+- `no-change`: nothing observable changed, do not assume it worked
+- `mismatch`: wrong destination, challenge or error page, or wrong value
+- `unknown`: evidence inconclusive
 
-Repeat acts on the same tab may dispatch on a keeper-held live
-page instead of rebuilding: the live document and its JS state
-are retained in-process for a bounded TTL (default 180s, capped
-page count and size, LRU eviction), keyed by profile and tab.
-The checkpoint is still written after every act and remains the
-source of truth; navigation, a real form submission, an act
-error, expiry, or a checkpoint version mismatch discards the
-held page and the next act rebuilds. `execution` in the response
-(and in `actTimings`) says which path served the act:
-`keeper-live` or `rebuilt`. Hosted hollow only gets keeper hits
-while a warm instance serves the repeat act, since instances
-freeze between requests and routing is not sticky; self-hosted
-holds last the full TTL. JS-held state surviving repeat acts is
-the continuity win, faster repeat acts are the latency win.
+`evidenceGrade` is `strong`, `moderate`, `weak`, or `none`, with
+`evidenceReasons`. Page text changing alone is weak and reports
+`unknown`, because timers change text on their own. Telemetry POSTs
+never count as mutation evidence. Combobox fills surface pickable
+`surfacedOptions`; the `key` action (ArrowDown, then Enter) commits by
+keyboard when options cannot be clicked.
 
-Selective replay reconstruction covers the keeper-miss case. Every
-executed act appends an interaction journal entry to the checkpoint:
-target fingerprint, preconditions, observed outcome and same-origin
-mutations (method, path template, status only; passwords never
-journaled, uploads by vault reference and filename), and a replay
-class derived from that evidence. `pure-local` entries (no mutation,
-committed) replay so the site's own JavaScript recreates its
-internal state, a seat selection in a closure or a dropdown pick.
-`restorative` field values restore and read back. `server-reconcile`
-entries (a same-origin mutation was observed, uploads included)
-check fresh server-visible state first and replay only when the
-effect is demonstrably absent; indeterminate presence stops
-reconstruction rather than risking a duplicate. `never` entries
-(submit, payment, send, delete, publish) are terminal barriers and
-are never replayed. `unknown` entries (weak evidence, password
-fills) are reported unreconstructed, never guessed. Agents may pass
-`replayClass` on an action to raise caution; lowering caution below
-observed evidence is rejected.
+`actTimings` breaks down load, rebuild, dispatch, settle, and
+re-perception against an 8s budget. Busy pages (`aria-busy`, visible
+progressbar) extend settle, bounded at 15s.
 
-Acts reconstruct by default on keeper miss. `reconstruct: true`
-forces rebuild plus replay, `reconstruct: false` acts on raw
-checkpoint state, and perceive with `reconstruct: true` returns the
-reconstructed map. Responses carry a `reconstruction` summary:
-status `complete`, `partial`, `skipped`, or `barrier`, planned,
-replayed, skipped-satisfied, and reconciled-present counts, per-step
-outcome and grade, and the stop reason when partial. Ambiguous
-replay targets stop reconstruction instead of guessing, and a
-checkpoint version mismatch aborts before any replay.
+### Continuity
 
-Iframes load through hollow's own frame runtime, not the DOM
-runtime's socket stack. Every frame gets a synchronous blank
-window, so about:blank side-channel frames frameworks write into
-work, and srcdoc and data: documents load without network.
-http(s) frame documents are fetched with SSRF checks on every
-redirect hop, X-Frame-Options and frame-ancestors respected, and
-count, depth, size, time, and concurrency caps, so ad-frame piles
-cannot hold a perceive hostage; frames still loading past the
-settle budget report `status: "loading"` in the `frames` list.
-Cookies travel only to same-site frames. Sandbox is enforced:
-without `allow-scripts` frame scripts do not run, without
-`allow-same-origin` the frame is opaque-origin. Same-origin frame
-elements join the map in a frame section with canonical act IDs.
-Cross-origin frames run and can postMessage with correct origin
-and source, but their content is never mapped or checkpointed;
-the map shows a placeholder with origin and status. Frame
-documents are not checkpointed: a rebuild reloads the frame from
-its source, keeper-held live pages keep frame windows alive.
+Repeat acts may run on a keeper-held live page (`execution:
+keeper-live`, bounded TTL, LRU eviction) instead of rebuilding. The
+checkpoint is written after every act and stays the source of truth.
+Hosted keeper hits are best-effort, since routing is not sticky.
 
-**GET /api/search?q=...**: search the web through Hollow
+On keeper miss, selective replay rebuilds functional state from the
+interaction journal: `pure-local` steps replay, `restorative` values
+restore and read back, `server-reconcile` steps check server-visible
+state first and replay only if the effect is absent, `never` steps
+(submit, payment, send, delete) are barriers and never replay, and
+`unknown` steps are reported, not guessed. Passwords are never
+journaled. Pass `reconstruct: false` for raw checkpoint state.
+Responses carry a `reconstruction` summary with per-step results.
 
-Perceives Brave Search results and returns clean structured results.
-Google serves a JS wall and DuckDuckGo serves a bot challenge to
-datacenter fetches, so Brave is the engine that works serverlessly.
-Bot-challenge and JS-wall pages are detected on every perceive: the
-response carries a `challenge` flag and confidence is capped low
-instead of scoring the challenge page as content. Error state pages
-(unavailable, closed, not found, access denied) carry an
-`errorState` flag (`kind`, `reason`, `message`) with confidence
-capped at 0.4, so an unavailable form never scores like a loaded
-one. Detection requires the error to be the primary content of a
-short, link-poor page, so articles and docs that merely mention
-errors are not flagged.
+Iframes run through hollow's own frame runtime: SSRF checks per hop,
+frame-ancestors respected, sandbox enforced, caps on count and size.
+Same-origin frame elements join the map. Cross-origin frames run and
+postMessage, but their content is never mapped; the map shows a
+placeholder.
 
-```json
-GET /api/search?q=best+coffee+victoria+bc
-→ { "query", "engine": "brave", "sessionId", "confidence",
-    "results": [{ "title", "url", "redirectUrl", "snippet", "elementId" }],
-    "resultCount" }
-```
+### Search and sessions
 
-Results are extracted from the results page HTML and joined to map
-elementIds. Result anchors carry cloaked redirect URLs; Hollow
-resolves them server-side (redirect parameters, cite breadcrumb, and
-the redirect hop itself) so `url` is the direct destination and
-`redirectUrl` keeps the cloaked link. Perceive `url` to reach the
-page; clicking `elementId` follows the cloaked link and may land on
-a redirect interstitial. If no
-results can be extracted, `resultCount` is 0, `confidence` is capped at
-0.4, and the response carries a `warning` plus a retry hint instead of a
-click hint.
+**GET /api/search?q=...** perceives Brave Search and returns structured
+results with direct destination URLs and map elementIds. Challenge and
+error pages are flagged (`challenge`, `errorState`) with confidence
+capped, so a bot wall never scores like content. Near-empty pages are
+capped too, with the reason in `confidenceDeductions`.
 
-`domDelta` (the full perceived HTML beside the map) is opt-in: pass
-`"includeDomDelta": true` on `POST /api/perceive` to receive it. It is
-omitted by default from perceive and act responses, since it costs
-several times the map's tokens. Confidence is also capped when a page
-serves near-empty content (few or no actionable elements and a tiny
-map): the cap reason appears in `confidenceDeductions` and as a header
-line in the map, so an empty page never scores like a loaded one.
+`domDelta` (full HTML beside the map) is opt-in via
+`"includeDomDelta": true` on perceive. It costs several times the
+map's tokens, so it is off by default.
 
-**GET /mirror** — Matrix Mirror observability UI
+Checkpoints are versioned: pass `expectedVersion` and a mismatch
+returns 409 with `currentVersion` instead of acting on stale state.
+Sessions carry a cookie jar, captured on every fetch and redirect hop,
+scoped by domain and path, values never logged or returned.
 
-**GET /api/stream/:sessionId** — SSE event stream
+- **GET /mirror**: Matrix Mirror observability UI
+- **GET /api/stream/:sessionId**: SSE event stream
+- **GET /api/session/:sessionId**: current session state
+- **DELETE /session/:sessionId**: close session, free Redis state
 
-**GET /api/session/:sessionId** — current session state
+### V2 browser layer: profiles and tabs
 
-**DELETE /session/:sessionId** — close session, free Redis state
+V2 is additive: v1 endpoints keep working, and a v1 session is an
+ephemeral default profile. In v2 the cookie jar is profile-scoped and
+shared by that profile's tabs, like a real browser.
 
-Session checkpoints are versioned and read-after-write consistent:
-persistence completes before the response is sent, every response
-carries `stateVersion`, and a later perceive or act may pass it back as
-`expectedVersion`. A mismatch returns 409 with `currentVersion` instead
-of silently acting on a stale checkpoint, so an agent can re-perceive
-and reconcile. Omitting `expectedVersion` keeps the old behavior.
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/v2/profiles` | Create profile (settings: userAgent, locale, timezone, viewport). profileId is a bearer capability |
+| `GET/PATCH /api/v2/profiles/:id` | Public view (cookie domains and counts, never values), update settings and per-origin permissions |
+| `GET /api/v2/profiles/:id/history` | Navigation history across tabs |
+| `GET/PUT /api/v2/profiles/:id/storage` | Origin-partitioned localStorage, sessionStorage, and IndexedDB snapshots, injected before page scripts and harvested after |
+| `GET /api/v2/profiles/:id/downloads` | Downloads shelf, reference metadata only |
+| `GET /api/v2/profiles/:id/downloads/:downloadId` | Captured bytes, owning profile only |
+| `POST /api/v2/profiles/:id/files` | Upload a file to the profile vault (10MB cap, quarantine checks) |
+| `POST /api/v2/tabs` | Open a tab with per-tab capabilities (`navigate`, `fill`, `submit` on; `download`, `script`, `upload` off) |
+| `GET/PATCH/DELETE /api/v2/tabs/:tabId` | Tab state, grants, close. Carries navigation stack, form values (never passwords), `stateVersion` |
+| `POST /api/v2/tabs/:tabId/perceive` and `/act` | Same pipeline as v1, profile jar and storage merged in and back. Act adds `back`, `forward`, `download` |
+| `POST /api/v2/tabs/:tabId/act/sequence` | Atomic actions in one execution, `idempotencyKey` prevents double-submit on retry |
+| `POST /api/v2/tabs/:tabId/chooser` | Resolve or cancel a pending file chooser |
+| `GET /api/v2/tabs/:tabId/history` and `/events` | Per-tab history and event log |
+| `GET /api/v2/tabs/:tabId/screenshot` | PNG representation render with element ID badges. Labeled as a render, not a browser screenshot |
+| `POST/GET/DELETE /api/v2/tabs/:tabId/connections` | Keeper-held WebSocket/EventSource wires with resume |
 
-Sessions carry a cookie jar. `Set-Cookie` is captured on every fetch
-(including redirect hops), stored with the session in Redis, and sent
-back on later perceives, acts, and searches in the same session,
-scoped by domain and path with expired cookies dropped. Non-HttpOnly
-cookies are injected into `document.cookie` before page scripts run;
-HttpOnly cookies travel in request headers only. The jar is capped,
-dies with the session TTL, and cookie values are never logged or
-returned in API responses. `GET /api/search` accepts an optional
-`sessionId` to search inside an existing session.
+Browser surface details:
 
-`stateId` is the Hydra inlet — an optional hook for injecting cookies, auth tokens, and localStorage before the pipeline runs. Hydrated cookies merge into the session jar before the fetch, and the updated jar is dehydrated back after it.
+- **Scroll and hover are real**, offsets persist in the checkpoint.
+- **Pop-ups become tabs** in the same profile with `openerTabId`
+  recorded, so OAuth-style flows work.
+- **Native form submission** runs the browser form algorithm (GET,
+  urlencoded, multipart, text/plain), with validation errors surfaced.
+- **Uploads** resolve vault references only, never raw paths. Native
+  inputs, dynamic choosers, and drag-and-drop all work, multi-file
+  included. Every upload ends with `uploadOutcome` verification or a
+  structured failure naming where it stopped.
+- **Downloads** are captured server-side with SSRF guard, 10MB cap,
+  and quarantine type checks.
+- **Live connections**: the keeper holds wires, not browsers. On
+  serverless hosting a wire lives up to the function limit per
+  registration; resume data persists on the tab.
 
-### V2 browser layer: profiles and tabs (rebuild phases 1 to 3)
-
-Hollow is being rebuilt to be structured like a real browser: Profile
-over Tab over ephemeral page execution. V2 is additive. Every v1
-endpoint above keeps working unchanged, and a v1 session maps to an
-ephemeral default profile whose cookie jar stays session-scoped, so
-anonymous v1 callers never share cookies with each other. In v2 the jar
-is profile-scoped and shared by that profile's tabs, the way tabs in
-Chrome share one cookie jar.
-
-- **POST /api/v2/profiles** `{ settings?: { userAgent, locale, timezone, viewport } }`
-  creates a profile. The profileId is a bearer capability, like a
-  session ID. Settings apply to tab execution: user agent and locale
-  in fetch headers and `navigator`, viewport in layout, timezone in
-  `Intl` formatting.
-- **GET /api/v2/profiles/:profileId** public view: settings, permissions,
-  cookie count and domains (never values), storage origins, counts.
-- **PATCH /api/v2/profiles/:profileId** update settings and per-origin
-  permissions (`download`, `submit`, `clipboard`, `notifications`).
-- **GET /api/v2/profiles/:profileId/history** navigation history across
-  tabs, newest first. `?tabId=` filters, `?limit=` caps.
-- **GET/PUT /api/v2/profiles/:profileId/storage** origin-partitioned
-  localStorage/sessionStorage snapshots (continuity level C). Tab
-  perceive/act injects the target origin partition before page scripts
-  run and harvests it back after, capped at 200 keys and 8KB per value.
-  One origin's storage never seeds another, including across redirects.
-  The same partition carries IndexedDB: a shim over the snapshot store
-  (Happy DOM ships none) restores databases before page scripts and
-  harvests them after, so open/upgrade, transactions, indexes, key
-  ranges, and cursors persist across acts. Caps: 8 databases, 20
-  stores each, 2,000 records, 64KB per record, 1MB per origin. Values
-  that cannot ride a snapshot (Blob, File, CryptoKey) stay live for the
-  current execution and are skipped at harvest; perceive/act responses
-  carry `storageReport.indexedDB` with counts and skip reasons, never
-  values.
-- **GET /api/v2/profiles/:profileId/downloads** downloads shelf. A tab
-  act `{ type: "download", url | elementId }` with the download
-  capability granted, or clicking an anchor with a `download`
-  attribute, captures the file server-side: SSRF guard per hop, 10MB
-  streaming cap, quarantine type check (executables, scripts, and HTML
-  rejected even when mislabeled). The agent gets reference metadata
-  (filename, bytes, sha256, status), never raw path access.
-- **POST /api/v2/tabs** `{ profileId, url?, capabilities? }` opens a tab.
-  Capabilities are per-tab grants: `navigate`, `fill`, `submit` default
-  on; `download` and `script` (script injection) default off and are
-  enforced with 403 `capability_denied`. Creating a tab does not fetch.
-- **GET /api/v2/tabs?profileId=...** list tabs. **GET/PATCH/DELETE
-  /api/v2/tabs/:tabId** read state, update grants or status, close tab.
-  Tab state carries navigation stack with back/forward, current URL and
-  title, form values (passwords never stored), chosen element IDs, and
-  `stateVersion`.
-- **POST /api/v2/tabs/:tabId/perceive** `{ url?, expectedVersion? }` and
-  **POST /api/v2/tabs/:tabId/act** `{ action, expectedVersion? }` run the
-  same pipeline as v1, with the profile jar and origin storage merged
-  in before and back after, stack and history updated. Act adds
-  `back`, `forward`, and `download`. The `expectedVersion` contract is
-  identical to v1: mismatch is 409 with `currentVersion`.
-- **POST /api/v2/tabs/:tabId/act/sequence**
-  `{ actions, expectedVersion?, idempotencyKey? }` executes actions
-  atomically in one page execution (continuity level E), so JS state
-  survives between them: `{ type: "reselect" }` clicks the tab's last
-  chosen element, then a submit click carries the choice. A repeated
-  `idempotencyKey` replays the recorded outcome instead of executing,
-  so a retry after a disconnect never double-submits.
-- **GET /api/v2/tabs/:tabId/history** and **/events**: per-tab history
-  and event log.
-- **GET /api/v2/tabs/:tabId/screenshot** `?fullPage=&width=&labels=&expectedVersion=`
-  returns a PNG representation render of the tab checkpoint for vision
-  agents: layout boxes, page colors, text, and element ID badges
-  matching the GDG map IDs (blue click, amber fill, purple select).
-  It is not a browser screenshot and says so in the image header, PNG
-  metadata, and `X-Hollow-Render` response header: hollow has no
-  pixels, so images are labeled placeholders, canvas/video/iframe
-  regions are hatched opaque, fonts are a bitmap approximation, and
-  text height is estimated and overlapping rows are
-  reflowed for legibility (counted in `X-Hollow-Estimated-Boxes`). Read-only: no page fetch, no page JS
-  re-run, no `stateVersion` bump; cached in memory by `stateVersion`, viewport
-  crop at the tab scroll position by default, full page capped at
-  4000px. Heavy pages render the pruned layout; structure-only pages
-  render an ID-ordered list with no fake geometry. The map stays
-  primary; the render is the optional visual check when layout is
-  ambiguous from text alone. MCP exposes it as
-  `hollow_tab_screenshot` returning image content.
-
-Phase 3 adds the rest of the browser surface:
-
-- **Scroll and hover are real.** `scroll` moves window or element
-  offsets, fires scroll events, and persists offsets in the session
-  checkpoint; perceive reports `scrollState`. `hover` dispatches
-  mouseover/mouseenter/mousemove so menus and tooltips trigger.
-  Unknown or malformed actions return an explicit 400, never silent
-  success.
-- **Pop-ups become tabs.** `window.open` and `target=_blank` clicks
-  spawn a new tab in the same profile with `openerTabId` recorded and
-  a `tab-opened` event on both tabs; the opener does not navigate.
-  Act responses carry `openedTabs`, and the agent perceives and acts
-  in the pop-up tab (OAuth-style flows work end to end).
-- **Native form submission.** Submit-button clicks and
-  `{ type: "submit", elementId }` gather successful controls and run
-  the browser form algorithm: GET query, POST urlencoded, multipart,
-  or text/plain, redirect following with cookie capture on every hop
-  (303 and 301/302 POST become GET, 307/308 preserve), client
-  validation blocking with `validationErrors`, and server validation
-  extracted from the re-rendered page. Page JS that calls
-  `preventDefault` keeps control, as in a browser.
-- **Upload file manager.** `POST /api/v2/profiles/:profileId/files`
-  (multipart `file` field, or JSON `filename`/`contentType`/
-  `dataBase64`/`lastModified?`) stores a file in the profile vault
-  with quarantine type checks and a 10MB cap; bytes are never logged
-  or listed, and `lastModified` is preserved on constructed `File`
-  objects. With the `upload` tab capability granted,
-  `{ type: "upload", elementId?, fileIds }` resolves the authorized
-  vault references, runs a policy check (capability, accept
-  attribute, size, multiple), constructs real `File` objects, and
-  branches by mechanism: native file input, dynamic chooser
-  interception for custom buttons that create hidden inputs, or,
-  with `{ type: "drop-file", elementId, fileIds }`, drag-and-drop
-  events carrying a `DataTransfer`. Multi-file is first class:
-  `fileIds` arrays on set-file, upload, and drop-file (single
-  `fileId` still works), inputs without the `multiple` attribute
-  reject more than one file with a structured `too-many-files`
-  failure, re-selection replaces the prior selection and always
-  fires input/change (deterministic for agents, where a human
-  picker might treat re-selection as a cancel), and an empty
-  `fileIds` array clears the selection. Proven against a real
-  production React bundle with a real dropzone library
-  (`npm run test:react-upload`): synthetic `onChange` state,
-  controlled-input reset and re-pick, chooser resolve into
-  `acceptedFiles`, and multi-file drop through the library's own
-  `DataTransfer` handling, bytes verified at the server.
-- **File chooser events.** Clicking a file input, its label, or a
-  custom upload button does not block on a picker: the act response
-  carries `fileChooser` (`elementId`, `multiple`, `accept`,
-  `capture`, `chooserId`), the tab checkpoints it as a pending
-  chooser with a `file-chooser-opened` event, and it survives across
-  acts. `POST /api/v2/tabs/:tabId/chooser` `{ fileIds }` resolves it
-  (upload capability required; dynamic inputs are re-triggered so
-  their change listener is alive), `{ cancel: true }` fires the
-  `cancel` event pages listen for. `GET` on the same route returns
-  the pending descriptor. Disabled inputs never open a chooser, and
-  resolving with none pending is a structured 409
-  `no-pending-chooser`, never a silent no-op. Page JS uploads through fetch
-  `FormData`, XHR, presigned PUT, and chunked `Blob.slice` requests
-  are intercepted by the network engine: SSRF-guarded, cookie jar
-  applied, route classified (multipart / presigned-put / chunked),
-  upload session ID captured and checkpointed in tab state for
-  resumable flows. Every act ends with terminal verification:
-  `uploadOutcome` reports `verified` with the server acceptance
-  signal, `submitted` when the file reached page state only, or a
-  structured failure exit (`unauthorized-reference`, `policy-denied`,
-  `no-mechanism`, `server-reject`, `verification-fail`) naming the
-  flowchart node where it stopped. No mechanism found is a
-  first-class outcome, not a silent no-op.
-- **Download retrieval.** `GET
-  /api/v2/profiles/:profileId/downloads/:downloadId` returns captured
-  bytes to the owning profile only (cross-profile is 404), with safe
-  content type, attachment disposition, `nosniff`, and no-store.
-- **Keeper tier for live connections.** Tabs carry a live-connection
-  registry: page WebSocket/EventSource attempts are recorded (the
-  page execution itself never holds a wire), and
-  `POST /api/v2/tabs/:tabId/connections` registers a wire with the
-  keeper, which holds a real WebSocket or EventSource client,
-  tracks last event ID and subscriptions, detects drops, drives the
-  tab through `live -> blipping -> reconciling -> live`, and
-  reconnects with resume data: a resume payload for WebSocket, the
-  standard `Last-Event-ID` header for EventSource (kind inferred
-  from the URL scheme, profile cookie jar applied, `retry:` honored,
-  redirects SSRF-checked per hop with cookies dropped cross-origin).
-  `GET` lists the registry with `heldByKeeper`;
-  `DELETE .../connections/:connectionId` disconnects and keeps the
-  resume record. Honest deployment limit: on serverless hosting the
-  registration holds the instance open with waitUntil, so a wire
-  lives up to the function maxDuration (60s) per registration; the
-  registry and resume data persist on the tab, and re-registering
-  reconnects from lastEventId. A long-lived process (self-hosted) holds wires
-  indefinitely. Perceive/act stays serverless; the keeper holds
-  wires, not browsers.
-
-Migration: nothing to migrate. V1 sessions keep working as ephemeral
-default-profile tabs. New integrations should create a profile, open
-tabs, and perceive/act in tabs so cookies, history, and state survive
-across sites and interruptions.
+New integrations should create a profile, open tabs, and perceive/act
+in tabs so cookies, history, and state survive interruptions.
 
 ---
 
