@@ -148,6 +148,11 @@ export class ClassicScriptRuntime {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private currentScript: any = null;
   private deferred: Array<() => Promise<void>> = [];
+  // Dynamically inserted scripts with async=false execute in
+  // insertion order in browsers; module loaders rely on it to
+  // register dependencies before dependents retrieve them.
+  // Fetching stays parallel, evaluation is queued.
+  private orderedQueue: Promise<void> = Promise.resolve();
   private asyncQueued: Array<() => Promise<void>> = [];
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -223,9 +228,9 @@ export class ClassicScriptRuntime {
   async runDeferred(): Promise<void> {
     const asyncQueue = this.asyncQueued;
     this.asyncQueued = [];
-    for (const run of asyncQueue) {
-      await run();
-    }
+    // Async scripts execute on arrival, in fetch-completion
+    // order, not document order.
+    await Promise.all(asyncQueue.map(run => run()));
     const queue = this.deferred;
     this.deferred = [];
     for (const run of queue) {
@@ -251,6 +256,25 @@ export class ClassicScriptRuntime {
     }
     const absolute = this.resolve(src);
     if (!absolute) return;
+    if (process.env.HOLLOW_DEBUG_SCRIPTS==='1') console.log('[dyn-script]',Date.now(),'async=',element.async,'defer=',element.defer,'src=',String(src).slice(-80));
+    if (element.async === false) {
+      const fetched = this.fetchCode(absolute, integrity).then(
+        result => ({ result }),
+        (err: unknown) => ({ err }),
+      );
+      const work = this.orderedQueue.then(async () => {
+        const outcome = await fetched;
+        if ('err' in outcome) {
+          this.fail(element, outcome.err, absolute);
+        } else {
+          this.evaluate(outcome.result.code, outcome.result.finalUrl, element);
+          this.fire(element, 'load');
+        }
+      });
+      this.orderedQueue = work.catch(() => undefined);
+      this.opts.trackPending(work);
+      return;
+    }
     this.opts.trackPending(this.fetchAndRun(absolute, integrity, element));
   }
 

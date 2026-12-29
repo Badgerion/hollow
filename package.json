@@ -38,7 +38,8 @@
     "test:outcome": "tsx scripts/test-outcome.ts",
     "test:act-latency": "tsx scripts/test-act-latency.ts",
     "test:keeper-live": "tsx scripts/test-keeper-live.ts",
-    "test:iframes": "tsx scripts/test-iframes.ts"
+    "test:iframes": "tsx scripts/test-iframes.ts",
+    "test:lifecycle": "tsx scripts/test-lifecycle.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",

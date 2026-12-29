@@ -282,6 +282,50 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
     );
   });
 
+  // window.onerror is special in browsers: the handler receives
+  // (message, source, lineno, colno, error), not an ErrorEvent.
+  // The DOM runtime dispatches error events to the property
+  // handler like any listener, so error-reporting code that
+  // treats its first argument as a string throws inside the
+  // handler and can abort whatever the error interrupted.
+  // Translate: store the page handler behind an accessor and
+  // invoke it with the classic arguments on error events.
+  try {
+    const w = window as unknown as Record<string, unknown>;
+    if (!w.__hollowOnerrorHooked) {
+      w.__hollowOnerrorHooked = true;
+      let handler: unknown = null;
+      let wrapped: unknown = null;
+      Object.defineProperty(window, 'onerror', {
+        configurable: true,
+        enumerable: true,
+        // The DOM runtime invokes the property handler with the
+        // ErrorEvent itself; the wrapper translates that call to
+        // classic arguments and passes direct string-argument
+        // calls through unchanged.
+        get: () => {
+          if (typeof handler !== 'function') return handler;
+          if (!wrapped) {
+            const fn = handler as (...args: unknown[]) => unknown;
+            wrapped = (...args: unknown[]) => {
+              const first = args[0] as ErrorEvent | undefined;
+              if (first && typeof first === 'object' &&
+                  first.type === 'error' && 'message' in first) {
+                return fn.call(window,
+                  first.message ?? String(first),
+                  first.filename ?? '', first.lineno ?? 0,
+                  first.colno ?? 0, first.error);
+              }
+              return fn.apply(window, args);
+            };
+          }
+          return wrapped;
+        },
+        set: (value: unknown) => { handler = value; wrapped = null; },
+      });
+    }
+  } catch { /* onerror translation is best effort */ }
+
   // Intercept unhandled promise rejections
   window.addEventListener('unhandledrejection', (event) => {
     const promiseEvent = event as unknown as PromiseRejectionEvent;
@@ -767,10 +811,15 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // runtime evaluates each classic script in an isolated scope,
   // so top-level var/function globals do not persist across
   // scripts and handler-registering bundles never wire up.
+  let lastClassicActivityAt = 0;
   const trackClassicPending = (work: Promise<void>) => {
     const marker = {};
     pendingClassicScripts.add(marker);
-    void work.finally(() => pendingClassicScripts.delete(marker));
+    lastClassicActivityAt = Date.now();
+    void work.finally(() => {
+      pendingClassicScripts.delete(marker);
+      lastClassicActivityAt = Date.now();
+    });
   };
   // Iframe runtime: frame documents load through hollow's guarded
   // stack with caps and origin rules (see iframes.ts). Pending
@@ -976,11 +1025,93 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
   // defer scripts run after the last segment, before close, so
   // DOMContentLoaded handlers they register still fire.
   const parseStart = Date.now();
+  // Document lifecycle: the DOM runtime starts every document at
+  // readyState interactive and never fires DOMContentLoaded, so
+  // parse-time scripts see the wrong state and handlers waiting
+  // for DOMContentLoaded (a large share of framework boot code)
+  // never run, while load fires ahead of them. Synthesize the
+  // spec sequence: loading during parsing, interactive plus
+  // readystatechange and DOMContentLoaded after deferred work,
+  // then close, which drives complete and load.
+  const setReadyState = (state: string) => {
+    try {
+      Object.defineProperty(window.document, 'readyState', {
+        configurable: true, enumerable: true, get: () => state,
+      });
+    } catch { /* best effort */ }
+  };
+  setReadyState('loading');
+  // The DOM runtime fires readystatechange-complete and load as
+  // soon as its tracked tasks drain, which can be mid-parse
+  // during an async script fetch, long before deferred work or
+  // DOMContentLoaded. Drop its unmarked lifecycle dispatches and
+  // fire marked ones in spec order below.
+  try {
+    const w = window as unknown as Record<string, unknown>;
+    if (!w.__hollowLifecycleHooked) {
+      w.__hollowLifecycleHooked = true;
+      const winDispatch = window.dispatchEvent.bind(window);
+      window.dispatchEvent = ((event: { type?: string }) => {
+        if (event?.type === 'load' &&
+            !(event as unknown as Record<string, unknown>).__hollowLifecycle) {
+          return true;
+        }
+        return winDispatch(event as never);
+      }) as unknown as typeof window.dispatchEvent;
+      const doc = window.document;
+      const docDispatch = doc.dispatchEvent.bind(doc);
+      doc.dispatchEvent = ((event: { type?: string }) => {
+        if (event?.type === 'readystatechange' &&
+            !(event as unknown as Record<string, unknown>).__hollowLifecycle) {
+          return true;
+        }
+        return docDispatch(event as never);
+      }) as unknown as typeof doc.dispatchEvent;
+    }
+  } catch { /* lifecycle suppression is best effort */ }
+  // Bounded wait shared by async classic scripts, module entries,
+  // and frame loads before the lifecycle advances, so a hung
+  // bundle cannot stall the pipeline.
+  const lifecycleDeadline = Date.now() +
+    (options.settleProfile === 'act' ? 8_000 : 3_000);
+  const waitFor = async (pending: () => boolean) => {
+    while (pending() && Date.now() < lifecycleDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
   if (classicRuntime) {
     const parts = splitClassicScripts(html);
     let scriptIndex = 0;
+    // Segmented writes auto-create html/body elements before
+    // their start tags arrive, and the DOM runtime then ignores
+    // those tags entirely, losing id/class/controller attributes
+    // page code later looks up. Browsers merge attributes from
+    // a repeated html/body start tag onto the existing element;
+    // do the same as each segment lands.
+    const mergedRootTags = new Set<string>();
+    const mergeRootTagAttrs = (segment: string) => {
+      for (const tag of ['html', 'body'] as const) {
+        if (mergedRootTags.has(tag)) continue;
+        const match = segment.match(
+          new RegExp(`<${tag}\\b((?:[^>"']|"[^"]*"|'[^']*')*)>`, 'i'));
+        if (!match) continue;
+        mergedRootTags.add(tag);
+        const target = tag === 'html'
+          ? window.document.documentElement
+          : window.document.body;
+        if (!target) continue;
+        for (const attr of match[1].matchAll(
+          /([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+          const name = attr[1].toLowerCase();
+          if (!target.hasAttribute(name)) {
+            target.setAttribute(name, attr[2] ?? attr[3] ?? attr[4] ?? '');
+          }
+        }
+      }
+    };
     for (const part of parts) {
       window.document.write(part.html);
+      mergeRootTagAttrs(part.html);
       if (part.kind !== 'script') continue;
       const elements = window.document
         .querySelectorAll('script[data-hollow-classic]');
@@ -988,21 +1119,21 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       await classicRuntime.runStatic(part, element);
     }
     await classicRuntime.runDeferred();
-    // Async classic scripts block the load event in browsers.
-    // Closing before they land fires DOMContentLoaded/load ahead
-    // of the bundle that registers handlers for them, and the
-    // widget never initializes. Hold the close until pending
-    // classic work settles, bounded so a hung bundle cannot
-    // stall the pipeline.
-    const asyncDeadline = Date.now() +
-      (options.settleProfile === 'act' ? 8_000 : 3_000);
-    while (pendingClassicScripts.size > 0 && Date.now() < asyncDeadline) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    window.document.close();
+    // Async classic scripts block the load event in browsers, and
+    // one fetched during parsing usually executes before
+    // DOMContentLoaded. Hold the lifecycle until pending classic
+    // work settles, bounded by the shared deadline.
+    // Quiescence, not just emptiness: module loaders insert the
+    // next chunk a tick after the previous one executes, so the
+    // pending set drains momentarily mid-chain. Advancing the
+    // lifecycle in that gap fires DOMContentLoaded/load before
+    // the registering chunk lands, and frameworks that stop
+    // scanning after load never wire their controllers.
+    await waitFor(() => pendingClassicScripts.size > 0 ||
+      (lastClassicActivityAt > 0 &&
+        Date.now() - lastClassicActivityAt < 200));
   } else {
     window.document.write(html);
-    window.document.close();
   }
   // Restore checkpoint overlay state (indeterminate, scroll, focus)
   // that attributes cannot express. No-op on fresh fetched HTML.
@@ -1046,6 +1177,12 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       chain = chain.then(() => moduleRuntime.runEntry({ src, inlineCode, integrity }));
     }
     moduleRuntime.trackPromise(chain);
+    // Module scripts are deferred by spec: they execute before
+    // DOMContentLoaded. Wait for the entry chain inside the
+    // shared deadline; settle keeps waiting past it if needed.
+    let moduleDone = false;
+    void chain.finally(() => { moduleDone = true; });
+    await waitFor(() => !moduleDone);
   }
   // Adopt static iframes now that parsing finished; dynamic ones
   // were adopted at insertion or on first contentWindow access.
@@ -1060,6 +1197,45 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
       if (target && typeof target === 'object') recordChooser(target);
     }, true);
   } catch { /* chooser capture is best effort */ }
+  // Advance the lifecycle: interactive, readystatechange,
+  // DOMContentLoaded (bubbles to window), then, once frame loads
+  // settle inside the deadline, restore the runtime's own
+  // readyState and close so it drives complete and load in
+  // order. Handlers registered during parsing, by deferred or
+  // async classic scripts, or by module entries all observe the
+  // same sequence a browser would deliver.
+  const fireLifecycle = (target: 'document' | 'window', type: string,
+    bubbles = false) => {
+    try {
+      const EventCtor = (window as unknown as { Event: typeof Event }).Event;
+      const event = new EventCtor(type, { bubbles });
+      (event as unknown as Record<string, unknown>).__hollowLifecycle = true;
+      (target === 'document' ? window.document : window)
+        .dispatchEvent(event as never);
+    } catch { /* lifecycle dispatch is best effort */ }
+  };
+  setReadyState('interactive');
+  fireLifecycle('document', 'readystatechange');
+  fireLifecycle('document', 'DOMContentLoaded', true);
+  await waitFor(() => pendingFrames.size > 0 ||
+    pendingClassicScripts.size > 0);
+  try { window.document.close(); } catch { /* already closed */ }
+  setReadyState('complete');
+  fireLifecycle('document', 'readystatechange');
+  // Load targets the document and propagates to window in
+  // browsers; this DOM runtime does not propagate it, so fire
+  // on both. Neither dispatch reaches the other target here.
+  fireLifecycle('document', 'load', true);
+  fireLifecycle('window', 'load');
+  // body onload is the window load handler in browsers; the DOM
+  // runtime keeps it separate and never fires it.
+  try {
+    const bodyOnload = (window.document.body as unknown as
+      { onload?: unknown } | null)?.onload;
+    if (typeof bodyOnload === 'function') {
+      (bodyOnload as () => void).call(window);
+    }
+  } catch { /* best effort */ }
   const parseMs = Date.now() - parseStart;
 
   // Wait for microtasks, timers, and pending scripts to settle, but stop

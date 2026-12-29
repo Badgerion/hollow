@@ -102,7 +102,7 @@ export interface IframeRuntimeOptions {
   budget: FrameBudget;
   createWindow: (url: string, jsEnabled: boolean) => AnyWin;
   buildChild: (
-    html: string, url: string, opts: FrameChildOptions, precreated: AnyWin,
+    html: string, url: string, opts: FrameChildOptions, precreated: AnyWin | null,
   ) => Promise<{ window: AnyWin; document: AnyWin }>;
   onError: (message: string, source?: string) => void;
   trackPending: (work: Promise<void>) => void;
@@ -314,6 +314,25 @@ export function installFrameHooks(win: AnyWin): void {
       else origSrcdoc?.set?.call(this, value);
     },
   });
+  // The DOM runtime loads iframe pages itself on connection and,
+  // with iframe page loading disabled, synchronously dispatches an
+  // error event the moment page code appends a frame it just
+  // created. Retry logic keyed on that error tears the frame down
+  // before hollow's guarded load can commit. Managed frames get
+  // exactly one load/error, fired by the runtime below and marked
+  // as such; unmarked load/error dispatches on managed frames are
+  // the DOM runtime's own and are dropped.
+  const origDispatch = proto.dispatchEvent;
+  proto.dispatchEvent = function (this: AnyEl, event: AnyEl) {
+    const type = event?.type;
+    if ((type === 'load' || type === 'error') &&
+        !event?.__hollowFrameEvent) {
+      const managed = reg.records.has(this) ||
+        (this.ownerDocument ? reg.runtimes.has(this.ownerDocument) : false);
+      if (managed) return true;
+    }
+    return origDispatch.call(this, event);
+  };
   Object.defineProperty(proto, hookedKey, { value: true });
 
   const elProto = win.Element?.prototype;
@@ -506,7 +525,7 @@ export class IframeRuntime {
       } catch { /* best effort */ }
       if (record.rawSrcdoc === null) {
         record.loadStarted = false;
-        this.maybeStartLoad(record, true);
+        this.maybeStartLoad(record);
       }
     } else {
       record.rawSrcdoc = value;
@@ -515,7 +534,7 @@ export class IframeRuntime {
         else rawSetAttribute(record.element, 'data-hollow-frame-srcdoc', value);
       } catch { /* best effort */ }
       record.loadStarted = false;
-      this.maybeStartLoad(record, true);
+      this.maybeStartLoad(record);
     }
   }
 
@@ -524,7 +543,7 @@ export class IframeRuntime {
     if (!record) return;
     record.sandbox = element.getAttribute?.('sandbox') ?? null;
     record.loadStarted = false;
-    this.maybeStartLoad(record, true);
+    this.maybeStartLoad(record);
   }
 
   private maybeStartLoad(record: FrameRecord, force = false): void {
@@ -810,6 +829,17 @@ export class IframeRuntime {
   ): Promise<void> {
     const sameSite = url.startsWith('http') && isSameSite(this.pageUrl, url);
     const cookies = opaque ? [] : sameSite || url === 'about:srcdoc' ? this.jar : [];
+    // Navigation commit: the precreated blank window has an opaque
+    // origin, so its location can never be rewritten to an http(s)
+    // URL (history.replaceState throws, silently caught upstream)
+    // and parent code checking contentWindow.location.href sees
+    // about:blank forever, retrying side-channel frames until it
+    // gives up. Browsers swap the inner window on navigation while
+    // the WindowProxy identity persists; the access proxy here is
+    // that identity, so build http(s) documents in a fresh window
+    // created at the final URL and retire the blank one.
+    const reuseBlank = !url.startsWith('http');
+    const previousWin = record.childWin;
     await this.opts.buildChild(html, url, {
       cookies,
       // SSR-rich perceives map same-origin frame content without
@@ -821,7 +851,10 @@ export class IframeRuntime {
         record.childWin = win;
         this.wireChild(record);
       },
-    }, record.childWin);
+    }, reuseBlank ? record.childWin : null);
+    if (!reuseBlank && previousWin && previousWin !== record.childWin) {
+      try { previousWin.happyDOM?.close(); } catch { /* already closed */ }
+    }
   }
 
   /** parent/top/frameElement/opener wiring on the child window. */
@@ -962,7 +995,9 @@ export class IframeRuntime {
   private fireLoad(record: FrameRecord, type: 'load' | 'error'): void {
     try {
       const EventCtor = this.parentWin.Event;
-      record.element.dispatchEvent?.(new EventCtor(type));
+      const event = new EventCtor(type);
+      (event as AnyEl).__hollowFrameEvent = true;
+      record.element.dispatchEvent?.(event);
     } catch { /* best effort */ }
   }
 
