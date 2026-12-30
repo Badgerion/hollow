@@ -719,7 +719,7 @@ function QRPanel({ sessionId, onClose }: { sessionId: string | null; onClose: ()
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [copied, setCopied] = useState(false);
 
-  const BASE = 'https://hollow-tan-omega.vercel.app';
+  const BASE = 'https://gethollow.vercel.app';
   const connectionUrl = sessionId
     ? `${BASE}/?session=${encodeURIComponent(sessionId)}`
     : BASE;

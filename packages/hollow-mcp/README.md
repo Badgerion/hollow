@@ -54,7 +54,7 @@ Act and perceive tools also support selective replay reconstruction. JS-held sta
 
 | Env var | Default | Description |
 |---------|---------|-------------|
-| `HOLLOW_ENDPOINT` | `https://hollow-tan-omega.vercel.app` | Hollow instance URL |
+| `HOLLOW_ENDPOINT` | `https://gethollow.vercel.app` | Hollow instance URL |
 | `TRANSPORT` | `stdio` | Set to `http` for HTTP mode |
 | `PORT` | `3000` | HTTP port (when `TRANSPORT=http`) |
 

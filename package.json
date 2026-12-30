@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
-  "homepage": "https://hollow-tan-omega.vercel.app",
+  "homepage": "https://gethollow.vercel.app",
   "repository": "https://github.com/Badgerion/hollow",
   "scripts": {
     "test:reclaim": "node --expose-gc --import tsx scripts/test-reclaim.mjs",

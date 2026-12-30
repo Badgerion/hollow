@@ -24,7 +24,7 @@ const path = require('path');
 const { encode } = require('gpt-tokenizer'); // cl100k_base
 const { startProxy } = require('./proxy');
 
-const HOLLOW_URL = process.env.HOLLOW_URL || 'https://hollow-tan-omega.vercel.app';
+const HOLLOW_URL = process.env.HOLLOW_URL || 'https://gethollow.vercel.app';
 const LABEL = process.argv.includes('--label') ? process.argv[process.argv.indexOf('--label') + 1]
   : (HOLLOW_URL.includes('localhost') ? 'local' : 'live');
 const RUNS = Number(process.env.RUNS || 3);

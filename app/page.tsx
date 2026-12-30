@@ -3,7 +3,7 @@
 import { useSearchParams } from 'next/navigation';
 import { useState, Suspense } from 'react';
 
-const HOLLOW_ENDPOINT = 'https://hollow-tan-omega.vercel.app';
+const HOLLOW_ENDPOINT = 'https://gethollow.vercel.app';
 const GITHUB_URL = 'https://github.com/Badgerion/hollow';
 const NPM_URL = 'https://npmjs.com/package/hollow-sdk';
 const PYPI_URL = 'https://pypi.org/project/hollow-sdk';

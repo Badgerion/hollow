@@ -13,12 +13,12 @@
  *
  * Environment:
  *   ANTHROPIC_API_KEY   required
- *   HOLLOW_URL          optional, defaults to https://hollow-tan-omega.vercel.app
+ *   HOLLOW_URL          optional, defaults to https://gethollow.vercel.app
  */
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
-const HOLLOW_URL = process.env.HOLLOW_URL ?? 'https://hollow-tan-omega.vercel.app';
+const HOLLOW_URL = process.env.HOLLOW_URL ?? 'https://gethollow.vercel.app';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY ?? '';
 const MAX_STEPS = 15;
 const MAX_TABS = 5;

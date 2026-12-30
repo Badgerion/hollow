@@ -15,7 +15,7 @@
  *   HTTP mode:        TRANSPORT=http npx -y hollow-mcp
  *
  * Config:
- *   HOLLOW_ENDPOINT   Hollow instance URL (default: https://hollow-tan-omega.vercel.app)
+ *   HOLLOW_ENDPOINT   Hollow instance URL (default: https://gethollow.vercel.app)
  *   PORT              HTTP port when TRANSPORT=http (default: 3000)
  */
 
@@ -27,7 +27,7 @@ import { z } from 'zod';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
-const HOLLOW_ENDPOINT = process.env.HOLLOW_ENDPOINT ?? 'https://hollow-tan-omega.vercel.app';
+const HOLLOW_ENDPOINT = process.env.HOLLOW_ENDPOINT ?? 'https://gethollow.vercel.app';
 const TIMEOUT_MS = 75_000; // Hollow max lambda duration is 60 s; allow buffer
 
 interface ErrorState {

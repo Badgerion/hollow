@@ -16,7 +16,7 @@ Both approaches were designed for humans. Screenshots because humans see. DOM du
 Hollow answers that question differently. It strips the browser down to the one step that produces spatial information — layout calculation — and runs that as a serverless function. No rendering. No pixels. No running machine.
 
 ```bash
-curl -X POST https://hollow-tan-omega.vercel.app/api/perceive \
+curl -X POST https://gethollow.vercel.app/api/perceive \
   -H "Content-Type: application/json" \
   -d '{"url": "https://news.ycombinator.com"}'
 ```
@@ -35,7 +35,7 @@ The agent reads the map. Decides. Acts. The function terminates. Nothing idles.
 ---
 
 ## Try it
-**[hollow-tan-omega.vercel.app/mirror](https://hollow-tan-omega.vercel.app/mirror)**
+**[gethollow.vercel.app/mirror](https://gethollow.vercel.app/mirror)**
 
 Matrix Mirror is the observability UI. Type any URL, watch it load in the Ghost DOM, see every element tagged and addressable, watch every routing decision in the agent log.
 
@@ -110,7 +110,7 @@ Coverage is ~90–95% of agent tasks. The remaining 5–10% — hardware-verifie
 
 ## See it working
 
-**[hollow-tan-omega.vercel.app/mirror](https://hollow-tan-omega.vercel.app/mirror)**
+**[gethollow.vercel.app/mirror](https://gethollow.vercel.app/mirror)**
 
 ![info.cern.ch, the first website, in the Matrix Mirror wearing the Ghost DOM base skin, 1.00 confidence, HOLLOW tier](docs/screenshots/cern-ghost-skin.png)
 
@@ -214,7 +214,7 @@ Paste this into any AI that supports HTTP tool calls:
 
 ```
 You have access to Hollow, a serverless web intelligence layer.
-Endpoint: https://hollow-tan-omega.vercel.app
+Endpoint: https://gethollow.vercel.app
 
 To load a page:
 POST /api/perceive { "url": "https://..." }
