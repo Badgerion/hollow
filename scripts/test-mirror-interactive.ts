@@ -73,6 +73,8 @@ async function main() {
     'https://example.com/login');
   assert.ok(!ghost.includes('window.evil'), 'page scripts must be stripped');
   assert.ok(ghost.includes('stripSplashOverlays'), 'splash stripper missing');
+  assert.ok(ghost.includes('unhideInlineContentVisibility'),
+    'inline content-visibility unhide missing (blank Instagram mount)');
   assert.ok(ghost.includes('hollow-submit'), 'form interception missing');
   assert.ok(ghost.includes('hollow-change'), 'change interception missing');
 

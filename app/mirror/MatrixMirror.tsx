@@ -372,7 +372,20 @@ export function injectHollowScript(html: string, sessionUrl?: string, theme: Ski
       el.style.display='none';
     });
   }
+  /* SSR frameworks mount the app under inline
+     content-visibility:hidden and unhide it from page JS once
+     hydrated (Instagram mount_0_0). That JS never runs in the
+     Ghost DOM, so stripping the splash revealed a blank page.
+     Unhide inline content-visibility only; class-based rules
+     are the page's own layout choice and stay. */
+  function unhideInlineContentVisibility(){
+    document.querySelectorAll('[style*="content-visibility"]').forEach(function(el){
+      if(el.style&&el.style.contentVisibility==='hidden')
+        el.style.contentVisibility='visible';
+    });
+  }
   function init(){
+    unhideInlineContentVisibility();
     stripSplashOverlays();
     applySkinIfUnstyled();
     var els=listActionable();
