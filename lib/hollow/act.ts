@@ -1678,7 +1678,7 @@ async function performActSequenceInner(
   const needPrints = actions.some(a => a.elementId !== undefined);
   const cachedPrints = heldPage && heldPage.printsHtmlHash === checkpointHtmlHash
     ? heldPage.prints as TargetFingerprint[] : null;
-  const [dom, prints] = await Promise.all([
+  let [dom, prints] = await Promise.all([
     heldPage
       ? Promise.resolve(heldPage.dom)
       : buildDOM(session.html, session.url, {
@@ -1696,6 +1696,25 @@ async function performActSequenceInner(
   if (heldPage && needPrints && !cachedPrints) {
     heldPage.prints = prints;
     heldPage.printsHtmlHash = checkpointHtmlHash;
+  }
+  /* SPA rebuild wipe: re-running a heavy bundle on the serialized
+     checkpoint can clear the root it rendered during perceive
+     (Instagram login form vanishes, every ID 404s). The checkpoint
+     is the post-JS DOM the map was drawn from; when the rebuild
+     loses every actionable element the checkpoint had, dispatch
+     against the checkpoint DOM with scripts disabled instead.
+     Native form submission and fill/click dispatch still work;
+     only page JS handlers are absent, which beats no target. */
+  if (!heldPage && prints.length > 0 &&
+      interactiveElements(dom.document).length === 0) {
+    try { dom.window.happyDOM.close(); } catch { /* gone */ }
+    dom = await buildDOM(session.html, session.url, {
+      externalResources: 'none',
+      disableJavaScriptEvaluation: true,
+      cookies: session.cookies,
+      storage: opts.storage,
+      settings: opts.settings,
+    });
   }
   const rebuildMs = heldPage ? 0 : Date.now() - rebuildStart;
   const fingerprintMs = Date.now() - fingerprintStart;

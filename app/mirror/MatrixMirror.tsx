@@ -247,15 +247,23 @@ export function injectHollowScript(html: string, sessionUrl?: string, theme: Ski
   /* Must match the canonical actionable contract exactly
      (lib/hollow/actionable.ts) or badge IDs point at different
      elements server-side. Every match gets an ID, visible or not. */
-  var SEL='a, button, input, select, textarea, [role], [onclick], [tabindex], [contenteditable]';
+  var SEL='a, button, input, select, textarea, [role], [onclick], [tabindex], [contenteditable], [aria-selected]';
   var ROLES={button:1,link:1,checkbox:1,radio:1,textbox:1,searchbox:1,combobox:1,listbox:1,menuitem:1,menuitemcheckbox:1,menuitemradio:1,tab:1,switch:1,option:1,treeitem:1,slider:1,spinbutton:1};
   function isActionable(el){
     var tag=el.tagName.toLowerCase();
     if(tag==='input')return (el.getAttribute('type')||'text').toLowerCase()!=='hidden';
     if(tag==='button'||tag==='select'||tag==='textarea')return true;
     if(tag==='a'&&el.hasAttribute('href'))return true;
-    var role=(el.getAttribute('role')||'').trim().toLowerCase();
-    if(role&&ROLES[role])return true;
+    var roles=(el.getAttribute('role')||'').trim().toLowerCase().split(/\s+/);
+    if(roles.some(function(r){return ROLES[r];}))return true;
+    if(el.hasAttribute('aria-selected'))return true;
+    var parent=el.parentElement;
+    if(parent){
+      var proles=(parent.getAttribute('role')||'').trim().toLowerCase().split(/\s+/);
+      if(proles.some(function(r){return r==='listbox'||r==='menu'||r==='menubar'||r==='tree';})&&
+         !roles.some(function(r){return r==='presentation'||r==='none'||r==='group'||r==='separator'||r==='heading';})&&
+         tag!=='option'&&tag!=='optgroup')return true;
+    }
     if(el.hasAttribute('onclick'))return true;
     var ti=el.getAttribute('tabindex');
     if(ti!==null&&ti.trim()!=='-1')return true;
