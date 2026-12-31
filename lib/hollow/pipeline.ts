@@ -25,6 +25,7 @@ import { Window } from 'happy-dom';
 import { listActionable, fieldLabel } from './actionable';
 import { serializeDocument } from './serialize';
 import { calculateLayout, applyGridLayout } from './yoga-layout';
+import { capGdgMap } from './map-cap';
 import { generateGDGSpatial } from './gdg-spatial';
 import { findFiberRoots, traverseFiber, generateVDOMMap } from './vdom';
 import { scoreConfidence, applyContentCap } from './confidence';
@@ -398,10 +399,14 @@ async function processCachedHtml(
  *   synchronous JS execution doesn't block the HTTP event loop.
  */
 export async function perceive(req: PerceiveRequest): Promise<HollowPerceiveResult> {
-  if (process.env.VERCEL || !isMainThread) {
-    return perceiveCore(req);
+  const result = (process.env.VERCEL || !isMainThread)
+    ? await perceiveCore(req)
+    : await perceiveInWorker(req);
+  if (result.gdgMap && result.gdgMap.length > 150_000) {
+    result.gdgMap = capGdgMap(result.gdgMap);
+    result.tokenEstimate = Math.ceil(result.gdgMap.length / 4);
   }
-  return perceiveInWorker(req);
+  return result;
 }
 
 async function perceiveInWorker(req: PerceiveRequest): Promise<HollowPerceiveResult> {

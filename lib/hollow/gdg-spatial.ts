@@ -17,6 +17,7 @@
  */
 
 import type { Window } from 'happy-dom';
+import { capGdgMap } from './map-cap';
 import { isActionable, getActionType, getVisibleText, isLayoutElement } from './dom';
 import { fieldLabel } from './actionable';
 import { resolveStyles } from './css-resolver';
@@ -527,7 +528,7 @@ export function generateGDGSpatial(
     renderTree(root, '', lines, structureOnly, pruned);
   }
 
-  const map = lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+  const map = capGdgMap(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd());
 
   // Rough token estimate: ~1 token per 4 chars
   const tokenEstimate = Math.ceil(map.length / 4);

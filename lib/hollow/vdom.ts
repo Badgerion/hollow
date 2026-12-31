@@ -9,6 +9,8 @@
 
 // ─── Fiber tag constants (matches ReactWorkTags) ──────────────────────────────
 
+import { capGdgMap } from './map-cap';
+
 const TAG_FUNCTION_COMPONENT = 0;
 const TAG_CLASS_COMPONENT     = 1;
 const TAG_HOST_ROOT           = 3;
@@ -331,7 +333,7 @@ function countNodes(nodes: VDOMNode[]): { total: number; actionable: number } {
 // ─── GDG Map generation ───────────────────────────────────────────────────────
 
 function renderNode(node: VDOMNode, indent: number): string {
-  const pad = '  '.repeat(indent);
+  const pad = '  '.repeat(Math.min(indent, 24)) + (indent > 24 ? '…' : '');
   const lines: string[] = [];
 
   const idPart   = node.id !== null ? ` [${node.id}]` : '';
@@ -368,7 +370,7 @@ export function generateVDOMMap(nodes: VDOMNode[]): VDOMResult {
   ].join('\n');
 
   const body = nodes.map(n => renderNode(n, 0)).join('\n');
-  const gdgMap = header + body;
+  const gdgMap = capGdgMap(header + body);
 
   // Rough token estimate: 1 token ≈ 4 chars
   const tokenEstimate = Math.ceil(gdgMap.length / 4);

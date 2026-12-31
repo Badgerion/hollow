@@ -427,7 +427,28 @@ interface PerceiveResult {
 // Redis can be down and serverless instances do not share memory, so the
 // perceive response itself is stashed in sessionStorage and rendered from
 // there. SSE/polling then only enhance an already-populated UI.
+
+/* Huge-page guards: Pinterest-class pages produce multi-MB maps and DOM
+   HTML that freeze the Mirror (19MB <pre>, sessionStorage stringify,
+   iframe srcDoc) in every theme. Cap at the Mirror boundary regardless
+   of what the server sent; the server cap keeps actionable lines. */
+const MIRROR_MAP_CAP = 60_000;
+const MIRROR_DOM_CAP = 1_500_000;
+function capMirrorMap(map?: string): string | undefined {
+  if (!map || map.length <= MIRROR_MAP_CAP) return map;
+  return map.slice(0, MIRROR_MAP_CAP) +
+    `\n[Mirror truncated map at ${MIRROR_MAP_CAP} of ${map.length} chars]`;
+}
+function capMirrorDom(html: string | null): string | null {
+  if (!html || html.length <= MIRROR_DOM_CAP) return html;
+  return `<!doctype html><html><body style="font-family:monospace;padding:24px">` +
+    `<h3>Page too large to mirror</h3><p>DOM HTML was ${html.length} chars ` +
+    `(cap ${MIRROR_DOM_CAP}). The GDG map in the log is capped separately ` +
+    `and remains usable; act via the API/MCP for this page.</p></body></html>`;
+}
+
 function stashResult(url: string, r: PerceiveResult): void {
+  if ((r.gdgMap?.length ?? 0) + (r.domDelta?.length ?? 0) > 1_000_000) return;
   try {
     sessionStorage.setItem(`hollow:perceive:${r.sessionId}`, JSON.stringify({ url, ...r }));
   } catch { /* storage full or unavailable, SSE/polling still apply */ }
@@ -884,7 +905,8 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
   const [tier, setTier] = useState<Tier | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const [domHtml, setDomHtml] = useState<string | null>(null);
+  const [domHtml, setDomHtmlRaw] = useState<string | null>(null);
+  const setDomHtml = useCallback((html: string | null) => setDomHtmlRaw(capMirrorDom(html)), []);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [openingTab, setOpeningTab] = useState(false);
   const [intervention, setIntervention] = useState('');
@@ -927,9 +949,10 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
   }
 
   const addEntry = useCallback((entry: Omit<LogEntry, 'id'>) => {
+    const capped = { ...entry, gdgMap: capMirrorMap(entry.gdgMap) };
     setLog(prev => {
-      if (entry.dedupKey && prev.some(e => e.dedupKey === entry.dedupKey)) return prev;
-      return [...prev, { id: uid(), ...entry }];
+      if (capped.dedupKey && prev.some(e => e.dedupKey === capped.dedupKey)) return prev;
+      return [...prev.slice(-199), { id: uid(), ...capped }];
     });
   }, []);
 
@@ -1017,7 +1040,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
       const tabId = tab.id;
       callPerceive(url, tab.sessionId).then(r => {
         setTabs(prev => updateTab(prev, tabId, {
-          url: r.url || url, domHtml: r.domDelta ?? null,
+          url: r.url || url, domHtml: capMirrorDom(r.domDelta ?? null),
           confidence: r.confidence ?? null, tier: r.tier ?? null,
         }));
         if (activeTabIdRef.current === tabId) {
@@ -1042,7 +1065,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
     const tab: MirrorTab = {
       ...makeTab(uid(), r.sessionId, finalUrl),
       history: pushHistory(emptyHistory, finalUrl),
-      domHtml: r.domDelta ?? null,
+      domHtml: capMirrorDom(r.domDelta ?? null),
       confidence: r.confidence ?? null,
       tier: r.tier ?? null,
     };
@@ -1087,7 +1110,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
     if (targetId) {
       setTabs(prev => updateTab(prev, targetId, {
         ...(finalUrl ? { url: finalUrl } : {}),
-        ...(r.domDelta ? { domHtml: r.domDelta } : {}),
+        ...(r.domDelta ? { domHtml: capMirrorDom(r.domDelta) } : {}),
         ...(r.confidence != null ? { confidence: r.confidence } : {}),
         ...(r.tier ? { tier: r.tier } : {}),
         history: nextHistory,
