@@ -44,6 +44,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const opts = {
       reconstruct: typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined,
       includeDomDelta: body.includeDomDelta === true,
+      runtime: body.runtime === 'stasis' ? 'stasis' as const : undefined,
+      idempotencyKey: typeof body.idempotencyKey === 'string' && body.idempotencyKey.length <= 128 ? body.idempotencyKey : undefined,
     };
     const outcome = hasSequence
       ? await performActSequence(body.sessionId, body.actions!, body.expectedVersion, body.intervention, opts)

@@ -17,7 +17,7 @@ import type { ActAction } from '@/lib/hollow/types';
 export async function POST(req: NextRequest, { params }: { params: { tabId: string } }): Promise<NextResponse> {
   const verdict = await checkRateLimit(req, 'act');
   if (!verdict.allowed) return rateLimitResponse('act', verdict);
-  let body: { action?: Omit<ActAction, 'type'> & { type: string }; expectedVersion?: number; reconstruct?: boolean };
+  let body: { action?: Omit<ActAction, 'type'> & { type: string }; expectedVersion?: number; reconstruct?: boolean; idempotencyKey?: string };
   try { body = await req.json(); } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
@@ -32,7 +32,8 @@ export async function POST(req: NextRequest, { params }: { params: { tabId: stri
   if (found instanceof NextResponse) return found;
   try {
     const outcome = await tabAct(found.profile, found.tab, body.action, body.expectedVersion,
-      typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined);
+      typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined,
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined);
     return NextResponse.json(
       { ...outcome.payload, tab: publicTab(found.tab) },
       { status: outcome.status, headers: verdict.headers },

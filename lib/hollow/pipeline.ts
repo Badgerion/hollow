@@ -41,6 +41,7 @@ import { indexedDBReportOf } from './indexeddb';
 import { getEmitter } from './sse-emitter';
 import type { HollowPerceiveResult, PerceiveRequest, SessionState, PipelineTimings } from './types';
 import type { LayoutBox } from './yoga-layout';
+import { stasisEnabled, stasisPerceive } from './stasis-pipeline';
 
 // ─── Text-heavy page detection ───────────────────────────────────────────────
 
@@ -399,6 +400,37 @@ async function processCachedHtml(
  *   synchronous JS execution doesn't block the HTTP event loop.
  */
 export async function perceive(req: PerceiveRequest): Promise<HollowPerceiveResult> {
+  if (stasisEnabled(req.runtime) && !req.htmlIsCheckpoint) {
+    const sessionId = req.sessionId ? req.sessionId.replace(/^sess:/, '') : uuidv4();
+    const prior = req.sessionId ? await loadSession(sessionId) : null;
+    if (req.sessionId) assertExpectedVersion(prior, req.expectedVersion);
+    const resume = prior?.stasisSnapshot && !req.refresh &&
+      (!req.url || req.url === prior.url) && !req.html;
+    const run = await stasisPerceive({
+      url: req.url ?? prior?.url, html: req.html,
+      cookies: prior?.cookies,
+      snapshotB64: resume ? prior!.stasisSnapshot : undefined,
+    });
+    const result = await perceiveCore({
+      ...req, sessionId, url: run.finalUrl, html: run.html,
+      htmlIsCheckpoint: true, cookies: run.cookies,
+    });
+    const saved = await loadSession(sessionId);
+    if (saved) {
+      saved.stasisSnapshot = run.snapshotB64;
+      saved.runtime = 'stasis';
+      const t = await saveSession(saved);
+      result.stateVersion = t.version;
+    }
+    result.runtime = 'stasis';
+    result.stasis = { snapshotBytes: run.snapshotBytes, scriptsRun: run.scriptsRun, scriptsSkipped: run.scriptsSkipped };
+    result.jsErrors = [...run.jsErrors, ...result.jsErrors];
+    if (result.gdgMap.length > 150_000) {
+      result.gdgMap = capGdgMap(result.gdgMap);
+      result.tokenEstimate = Math.ceil(result.gdgMap.length / 4);
+    }
+    return result;
+  }
   const result = (process.env.VERCEL || !isMainThread)
     ? await perceiveCore(req)
     : await perceiveInWorker(req);

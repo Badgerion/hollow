@@ -514,7 +514,11 @@ export async function tabAct(
   action: TabAction,
   expectedVersion?: number,
   reconstruct?: boolean,
+  idempotencyKey?: string,
 ): Promise<TabActOutcome> {
+  if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || idempotencyKey.length > 128)) {
+    return { status: 400, payload: { error: 'idempotencyKey must be a string up to 128 characters' } };
+  }
   await assertTabCapability(profile, tab, action.type);
   const unauthorized = unauthorizedFileOutcome(profile, action);
   if (unauthorized) return unauthorized;
@@ -568,7 +572,7 @@ export async function tabAct(
     fileSelections: tab.fileSelections,
     pendingChooser: tab.pendingChooser ?? undefined,
     keeperKey: `profile:${profile.profileId}:tab:${tab.tabId}`,
-    reconstruct,
+    reconstruct, idempotencyKey,
   });
   if (outcome.status !== 200) return { status: outcome.status, payload: outcome.payload };
 

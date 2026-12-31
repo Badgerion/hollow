@@ -61,6 +61,8 @@ export interface JournalFingerprint {
   placeholder: string;
   /** Ancestor chain with sibling positions, for identity scoring. */
   path: string;
+  twinIndex?: number;
+  twinCount?: number;
 }
 
 export interface TargetState {

@@ -69,6 +69,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       includeDomDelta: body.includeDomDelta,
       expectedVersion: body.expectedVersion,
       refresh: body.refresh === true,
+      runtime: body.runtime === 'stasis' ? 'stasis' as const : undefined,
     });
 
     // Hydra dehydrate happens inside the pipeline, which hands the

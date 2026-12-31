@@ -13,9 +13,11 @@
  * Throws SessionVersionConflictError on expectedVersion mismatch.
  */
 
-import { loadSession, assertExpectedVersion } from './session';
+import { loadSession, saveSession, assertExpectedVersion } from './session';
+import { stasisEnabled, stasisAct } from './stasis-pipeline';
+import { withIdempotency } from './idempotency';
 import { buildDOM } from './dom';
-import { perceive } from './pipeline';
+import { perceive, perceiveCore } from './pipeline';
 import { getEmitter } from './sse-emitter';
 import { findFiberRoots, findFiberById } from './vdom';
 import type {
@@ -166,6 +168,8 @@ export interface ActOptions {
   reconstruct?: boolean;
   /** Include post-act HTML as domDelta (Mirror repaint). */
   includeDomDelta?: boolean;
+  runtime?: 'happy-dom' | 'stasis';
+  idempotencyKey?: string;
   /** Internal: reconstruct and perceive only, no requested action. */
   reconstructOnly?: boolean;
 }
@@ -828,6 +832,24 @@ function fingerprintOf(el: HTMLElement): TargetFingerprint {
   return fingerprintElement(el);
 }
 
+/** Identical twins (same identity fields, differing only by position)
+ * get occurrence index/count. If twin count changes across rebuild,
+ * positional resolution is unsafe: the element at the ID may be the
+ * surviving twin, not the target. */
+function annotateTwins(prints: TargetFingerprint[]): TargetFingerprint[] {
+  const key = (f: TargetFingerprint) => [f.tag,f.type,f.role,f.id,f.name,f.ariaLabel,f.href,f.text,f.placeholder].join('|');
+  const counts = new Map<string, number>();
+  for (const f of prints) counts.set(key(f), (counts.get(key(f)) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  for (const f of prints) {
+    const k = key(f);
+    f.twinCount = counts.get(k);
+    f.twinIndex = seen.get(k) ?? 0;
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  return prints;
+}
+
 async function checkpointFingerprints(
   session: SessionState,
 ): Promise<TargetFingerprint[]> {
@@ -835,7 +857,7 @@ async function checkpointFingerprints(
     const check = await buildDOM(session.html, session.url, {
       externalResources: 'none', disableJavaScriptEvaluation: true,
     });
-    const prints = interactiveElements(check.document).map(fingerprintOf);
+    const prints = annotateTwins(interactiveElements(check.document).map(fingerprintOf));
     check.window.happyDOM.close();
     return prints;
   } catch {
@@ -869,9 +891,15 @@ function makeTargetResolver(
     // No checkpoint identity (element created after perceive, or no
     // prints): positional is the only information available.
     if (!expected) { if (positional) cache.set(elementId, positional); return positional; }
-    if (positional && !identityContradiction(expected, fingerprintOf(positional))) {
+    const rebuiltPrints = annotateTwins(interactiveElements(document).map(fingerprintOf));
+    const positionalPrint = rebuiltPrints[elementId - 1];
+    const twinUnsafe = (expected.twinCount ?? 1) > 1 &&
+      (!positionalPrint || positionalPrint.twinCount !== expected.twinCount ||
+       positionalPrint.path !== expected.path);
+    if (positional && !twinUnsafe && !identityContradiction(expected, fingerprintOf(positional))) {
       cache.set(elementId, positional); return positional;
     }
+    if (twinUnsafe) return undefined;
     // Position drifted or target removed. Resolve only to a strong,
     // unambiguous identity match. NEVER fall back to the positional
     // element: clicking whatever now sits at a stale ID is how a
@@ -1553,8 +1581,45 @@ export async function performActSequence(
 ): Promise<ActOutcome> {
   const keeperKey = opts.keeperKey ??
     `session:${sessionIdRaw.replace(/^sess:/, '')}`;
-  return withLivePageLock(keeperKey, () =>
-    performActSequenceInner(sessionIdRaw, actions, expectedVersion, intervention, opts, single, keeperKey));
+  const run = () => withLivePageLock(keeperKey, async () => {
+    const sessionId = sessionIdRaw.replace(/^sess:/, '');
+    const existing = await loadSession(sessionId);
+    if ((stasisEnabled(opts.runtime) || existing?.runtime === 'stasis') && existing?.stasisSnapshot) {
+      assertExpectedVersion(existing, expectedVersion);
+      const meta: ActMeta = { actionType: single ? actions[0]?.type ?? 'act' : 'sequence' };
+      const runResult = await stasisAct({
+        snapshotB64: existing.stasisSnapshot, url: existing.url,
+        actions, cookies: existing.cookies,
+      });
+      if (!runResult.committed) {
+        return { status: 409, payload: { error: runResult.error ?? 'stasis act not committed', code: 'stale_target' }, meta };
+      }
+      const result = await perceiveCore({
+        sessionId, url: runResult.finalUrl, html: runResult.html,
+        htmlIsCheckpoint: true, includeDomDelta: opts.includeDomDelta,
+        cookies: runResult.cookies, runtime: 'happy-dom',
+      } as never);
+      const saved = await loadSession(sessionId);
+      let stateVersion = result.stateVersion;
+      if (saved) {
+        saved.stasisSnapshot = runResult.snapshotB64;
+        saved.runtime = 'stasis';
+        stateVersion = (await saveSession(saved)).version;
+      }
+      meta.finalUrl = runResult.finalUrl;
+      return { status: 200, meta, payload: {
+        ...result, stateVersion, runtime: 'stasis',
+        stasis: { snapshotBytes: runResult.snapshotBytes, scriptsRun: runResult.scriptsRun, scriptsSkipped: runResult.scriptsSkipped },
+        outcome: { status: 'committed', committed: true, target: runResult.targetLabel, evidenceGrade: 'moderate' },
+        contentTrust: 'untrusted-page-content',
+      } };
+    }
+    return performActSequenceInner(sessionIdRaw, actions, expectedVersion, intervention, opts, single, keeperKey);
+  });
+  if (opts.idempotencyKey) {
+    return withIdempotency(`hollow:act:idem:${sessionIdRaw.replace(/^sess:/, '')}:${opts.idempotencyKey}`, run);
+  }
+  return run();
 }
 
 async function performActSequenceInner(

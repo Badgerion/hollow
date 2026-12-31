@@ -303,6 +303,9 @@ export interface SessionState {
   /** Interaction journal for selective replay reconstruction. Lives
    * inside the checkpoint, same isolation and retention. */
   journal?: JournalState;
+  /** Stasis engine snapshot (base64), checkpoint of JS state/handlers. */
+  stasisSnapshot?: string;
+  runtime?: 'happy-dom' | 'stasis';
 }
 
 // ─── Pipeline Result ─────────────────────────────────────────────────────────
@@ -389,6 +392,8 @@ export interface HollowPerceiveResult {
   timings?: PipelineTimings;
   /** Selective replay reconstruction summary, when it ran. */
   reconstruction?: ReconstructionReport;
+  runtime?: 'happy-dom' | 'stasis';
+  stasis?: { snapshotBytes: number; scriptsRun: number; scriptsSkipped: number };
 }
 
 // ─── API Request / Response ───────────────────────────────────────────────────
@@ -447,6 +452,7 @@ export interface PerceiveRequest {
    * reconstruct; acts reconstruct on keeper miss by default.
    */
   reconstruct?: boolean;
+  runtime?: 'happy-dom' | 'stasis';
 }
 
 /**
@@ -527,4 +533,6 @@ export interface ActRequest {
   /** true forces journal reconstruction before the act, false
    * disables reconstruction on keeper miss. */
   reconstruct?: boolean;
+  runtime?: 'happy-dom' | 'stasis';
+  idempotencyKey?: string;
 }
