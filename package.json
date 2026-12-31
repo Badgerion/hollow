@@ -41,7 +41,8 @@
     "test:iframes": "tsx scripts/test-iframes.ts",
     "test:lifecycle": "tsx scripts/test-lifecycle.ts",
     "test:replay": "HOLLOW_ALLOW_PRIVATE_HOSTS=1 VERCEL=1 tsx scripts/test-replay.ts",
-    "test:mixed-content": "tsx scripts/test-mixed-content.ts"
+    "test:mixed-content": "tsx scripts/test-mixed-content.ts",
+    "test:stasis": "tsx scripts/test-stasis-package.ts"
   },
   "dependencies": {
     "@types/qrcode": "^1.5.6",
@@ -57,6 +58,7 @@
     "qrcode": "^1.5.4",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
+    "stasis-x5-engine": "github:Badgerion/stasis-x5-engine#98cc730",
     "uuid": "^10.0.0"
   },
   "devDependencies": {

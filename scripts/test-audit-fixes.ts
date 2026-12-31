@@ -104,14 +104,13 @@ async function main() {
   console.log('stasis runtime interface');
   const { selectRuntime, stasisRuntime } = await import('../lib/hollow/runtime');
   check('default runtime happy-dom', selectRuntime().name === 'happy-dom');
-  const bin = process.env.HOLLOW_STASIS_BIN;
-  if (bin) {
-    const rt = stasisRuntime(bin);
+  {
+    const rt = stasisRuntime();
     const out = await rt.snapshotRoundTrip(
       'globalThis.__counter = 41; __counter++', '__counter');
     check('stasis snapshot/restore preserves JS state', out.value.includes('42'), out.value);
     check('snapshot bytes reported', out.snapshotBytes > 0);
-  } else console.log('  skip stasis round-trip (HOLLOW_STASIS_BIN unset)');
+  }
 
   server.close();
   console.log(`\n${passed} passed, ${failed} failed`);

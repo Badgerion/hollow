@@ -1,15 +1,17 @@
 /**
  * Runtime engine interface: the seam where Stasis X5 replaces
  * HTML-checkpoint reconstruction. Happy DOM is the default engine;
- * Stasis runs behind HOLLOW_RUNTIME=stasis (prototype: CLI bridge to
- * a stasis-x5 binary via HOLLOW_STASIS_BIN, snapshot/restore of JS
- * state proven; page pipeline integration is the next phase).
+ * Stasis runs behind HOLLOW_RUNTIME=stasis via the stasis-x5-engine
+ * WASM npm package (git-pinned until npm publish): JS host driving
+ * the guest QuickJS WASM directly, no native binary, works in Vercel
+ * serverless functions. Page pipeline integration is the next phase;
+ * snapshot/restore of JS state is proven through this seam.
+ *
+ * Updating Stasis: bump the pinned commit in package.json
+ * ("stasis-x5-engine": "github:Badgerion/stasis-x5-engine#<commit>"),
+ * run npm install, then npm run test:stasis. After npm publish the
+ * pin becomes a normal semver range. Nothing updates silently.
  */
-import { execFile } from 'child_process';
-import { mkdtemp, writeFile, readFile, rm } from 'fs/promises';
-import { tmpdir } from 'os';
-import { join } from 'path';
-
 export interface RuntimeCapabilities {
   snapshotJsState: boolean;
   nativeLayout: boolean;
@@ -30,29 +32,21 @@ export const happyDomRuntime: RuntimeEngine = {
   },
 };
 
-function run(bin: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout: 30_000 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`stasis ${args[0]} failed: ${stderr || err.message}`));
-      else resolve(stdout.trim());
-    });
-  });
-}
-
-export function stasisRuntime(bin = process.env.HOLLOW_STASIS_BIN): RuntimeEngine {
+export function stasisRuntime(): RuntimeEngine {
   return {
     name: 'stasis',
     capabilities: { snapshotJsState: true, nativeLayout: true, suspendable: true },
     async snapshotRoundTrip(setupCode, probeCode) {
-      if (!bin) throw new Error('HOLLOW_STASIS_BIN not set: point it at a stasis-x5 binary');
-      const dir = await mkdtemp(join(tmpdir(), 'hollow-stasis-'));
-      const snap = join(dir, 'snap.bin');
+      const { createEngine, restoreEngine } = await import('stasis-x5-engine');
+      const engine = await createEngine();
       try {
-        await run(bin, ['snapshot', snap, setupCode]);
-        const bytes = await readFile(snap);
-        const value = await run(bin, ['restore', snap, probeCode]);
-        return { value, snapshotBytes: bytes.length };
-      } finally { await rm(dir, { recursive: true, force: true }); }
+        engine.eval(setupCode);
+        const snapshot = engine.snapshot();
+        const revived = await restoreEngine(snapshot);
+        try {
+          return { value: String(revived.eval(probeCode)), snapshotBytes: snapshot.length };
+        } finally { revived.dispose(); }
+      } finally { engine.dispose(); }
     },
   };
 }
