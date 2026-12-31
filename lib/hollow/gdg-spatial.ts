@@ -198,6 +198,20 @@ function actionableLabel(el: ElementLayout): string {
   return `[${el.id}] ${el.tag}${text}${fieldLabelPart}${statePart}`;
 }
 
+const SEMANTIC_CONTAINERS = new Set(['nav','main','header','footer','form','section','article','aside','ul','ol','table','fieldset','dialog','details','figure','search']);
+const MEDIA_TAGS = new Set(['img','video','audio','canvas','svg','iframe','picture','hr']);
+const meaningfulCache = new WeakMap<ElementLayout, boolean>();
+function hasMeaningful(el: ElementLayout): boolean {
+  const hit = meaningfulCache.get(el); if (hit !== undefined) return hit;
+  meaningfulCache.set(el, false);
+  const own = el.isActionable || MEDIA_TAGS.has(el.tag) ||
+    (!el.hidden && !!el.text && el.text.trim().length >= 2);
+  const result = own || el.children.some(hasMeaningful);
+  meaningfulCache.set(el, result); return result;
+}
+function meaningfulChildren(el: ElementLayout): ElementLayout[] { return el.children.filter(hasMeaningful); }
+function deeper(indent: string): string { return indent.length >= 12 ? indent : indent + '  '; }
+
 function renderElement(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
   if (el.isActionable && el.id !== null) {
     // Actionable leaf — full coordinate line
@@ -242,7 +256,7 @@ function renderElement(el: ElementLayout, indent: string, lines: string[], struc
 
   // Render children regardless of whether parent is actionable
   for (const child of el.children) {
-    renderElement(child, indent + '  ', lines, structureOnly, pruned);
+    renderElement(child, deeper(indent), lines, structureOnly, pruned);
   }
 }
 
@@ -251,11 +265,17 @@ function renderElement(el: ElementLayout, indent: string, lines: string[], struc
  * or notable layout properties. We emit a header line for it.
  */
 function isContainerBlock(el: ElementLayout): boolean {
-  return (
-    !el.isActionable &&
-    el.children.length > 0 &&
-    (el.layoutContext !== 'inline' || el.tag === 'body')
-  );
+  if (el.isActionable || el.children.length === 0) return false;
+  const kids = meaningfulChildren(el);
+  if (kids.length === 0) return false;
+  // Single-child wrapper chains (the div-soup shape of app shells)
+  // carry no grouping information: collapse them entirely, however
+  // deep, until a node actually branches or means something.
+  if (kids.length === 1 && !SEMANTIC_CONTAINERS.has(el.tag)) return false;
+  if (SEMANTIC_CONTAINERS.has(el.tag) || el.tag === 'body') return true;
+  // Generic wrappers earn a header only when their layout mode
+  // groups several meaningful children (flex row / grid).
+  return kids.length > 1 && (el.ownFlexDirection !== undefined || el.ownGridCols !== undefined);
 }
 
 function renderContainer(el: ElementLayout, indent: string, lines: string[], structureOnly = false, pruned = false): void {
@@ -278,12 +298,11 @@ function renderContainer(el: ElementLayout, indent: string, lines: string[], str
     header += ']';
     lines.push(`${indent}${header}`);
 
-    for (const child of el.children) {
-      renderTree(child, indent + '  ', lines, structureOnly, pruned);
+    for (const child of meaningfulChildren(el)) {
+      renderTree(child, deeper(indent), lines, structureOnly, pruned);
     }
-    lines.push(''); // blank line between sections
   } else {
-    for (const child of el.children) {
+    for (const child of meaningfulChildren(el)) {
       renderTree(child, indent, lines, structureOnly, pruned);
     }
   }
@@ -363,6 +382,9 @@ function renderTree(el: ElementLayout, indent: string, lines: string[], structur
     renderElement(el, indent, lines, structureOnly, pruned);
     return;
   }
+  // Empty wrappers (spacers, icon shells, loading skeletons with no
+  // text or actionable descendant) are noise, not structure.
+  if (!hasMeaningful(el)) return;
   // Leaf text (headings, status lines, revealed menu text) was dropped:
   // only actionable elements and container headers rendered. Outcome
   // text an agent must verify ("Application received", "Approved")

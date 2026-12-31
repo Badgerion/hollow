@@ -46,6 +46,7 @@ async function main() {
     <span>Visible <small style="display:none">Hidden Name</small> tail</span>
     <div><span>${'Long inline sentence that keeps going. '.repeat(12)}</span>
     <small>Trailing Attribution</small></div>
+    <div><div><div><div><div><form><div><div><label>Username</label><input name="u"></div><div></div><div><span></span></div><button>Log in</button></div></form></div></div></div></div></div>
     </body></html>`;
 
   const r = await perceiveCore({ html, url: 'https://example.com/quotes', includeDomDelta: false });
@@ -70,6 +71,9 @@ async function main() {
     !map.includes('Hidden Name'), map.slice(-1200));
   check('long inline subtree still surfaces attribution',
     map.includes('Trailing Attribution'), map.slice(-1200));
+  check('div soup collapsed, no generic div headers', !/^\s*\[div/m.test(map), map.slice(-1500));
+  check('form structure preserved', map.includes('[form'));
+  check('actionable inside soup surfaced', map.includes('Log in') && map.includes('name:u'));
   check('map size sane', map.length < 8000, `len=${map.length}`);
 
   console.log(`\n${passed} passed, ${failed} failed`);
