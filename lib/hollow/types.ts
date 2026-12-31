@@ -517,6 +517,12 @@ export interface ActRequest {
   /** Optional stateVersion guard, same semantics as PerceiveRequest. */
   expectedVersion?: number;
   action: ActAction;
+  /** Atomic sequence alternative to `action` (Mirror form submit:
+   * fills + submit in one page execution, IDs stay stable). */
+  actions?: ActAction[];
+  /** Return post-act page HTML (Mirror Ghost DOM repaint). Default
+   * false: agents pay tokens for HTML they did not ask for. */
+  includeDomDelta?: boolean;
   intervention?: string;
   /** true forces journal reconstruction before the act, false
    * disables reconstruction on keeper miss. */

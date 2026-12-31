@@ -201,7 +201,7 @@ function confColor(s: number) {
 
 function uid() { return `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 
-function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme = SKIN_THEMES[0]): string {
+export function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme = SKIN_THEMES[0]): string {
   const baseTag = sessionUrl && sessionUrl !== '—' ? `<base href="${sessionUrl}">` : '';
   /* Ghost DOM base skin. Two layers, both zero-specificity via :where()
      so any rule the page itself ships wins over ours:
@@ -317,18 +317,55 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
   function gatherForm(form,submitter){
     var fields=[];
     Array.from(form.elements||[]).forEach(function(f){
-      if(!f.name||f.disabled)return;
+      if(f.disabled)return;
       var type=(f.type||'').toLowerCase();
       if(type==='file'||type==='submit'||type==='button'||type==='image'||type==='reset')return;
-      if((type==='checkbox'||type==='radio')&&!f.checked)return;
-      fields.push({name:f.name,value:f.value==null?'':String(f.value),type:type,hollowId:idOf(f)});
+      /* Hidden fields stay server-side in the checkpoint (CSRF
+         tokens included); only user-editable fields ride along. */
+      if(type==='hidden')return;
+      fields.push({name:f.name||'',value:f.value==null?'':String(f.value),type:type,
+        hollowId:idOf(f),checked:!!f.checked,
+        dirty:f.getAttribute&&f.getAttribute('data-hollow-dirty')==='1'});
+    });
+    form.querySelectorAll('[contenteditable]').forEach(function(f){
+      if(f.getAttribute('contenteditable')==='false')return;
+      fields.push({name:'',value:(f.textContent||'').trim(),type:'contenteditable',
+        hollowId:idOf(f),checked:false,
+        dirty:f.getAttribute('data-hollow-dirty')==='1'});
     });
     var action=form.action||window.location.href;
     window.parent.postMessage({type:'hollow-submit',method:(form.method||'get').toLowerCase(),
       action:action,fields:fields,submitterId:idOf(submitter),
       target:form.getAttribute('target')||null},'*');
   }
+  /* Splash/loading overlays survive serialization because the page
+     JS that would dismiss them never runs in the Ghost DOM (and
+     must not). Strip them generally: named splash/preloader nodes,
+     and full-viewport fixed/absolute layers with no actionable
+     descendants while real content exists outside them. */
+  function stripSplashOverlays(){
+    var named=document.querySelectorAll(
+      '[id*="splash" i],[class*="splash" i],[id*="preloader" i],[class*="preloader" i],'+
+      '[id*="loading-screen" i],[class*="loading-screen" i],[id*="page-loader" i],[class*="page-loader" i]');
+    named.forEach(function(el){
+      if(!el.querySelector('input,select,textarea,form'))el.style.display='none';
+    });
+    var vw=window.innerWidth||0,vh=window.innerHeight||0;
+    if(!vw||!vh)return;
+    var hasOutside=listActionable().length>0;
+    if(!hasOutside)return;
+    document.querySelectorAll('body *').forEach(function(el){
+      var cs;try{cs=window.getComputedStyle(el);}catch(e){return;}
+      if(cs.position!=='fixed'&&cs.position!=='absolute')return;
+      var r=el.getBoundingClientRect();
+      if(r.width<vw*0.9||r.height<vh*0.9)return;
+      if(el.querySelector('input,select,textarea,form,button,a[href]'))return;
+      if((el.textContent||'').trim().length>120)return;
+      el.style.display='none';
+    });
+  }
   function init(){
+    stripSplashOverlays();
     applySkinIfUnstyled();
     var els=listActionable();
     els.forEach(function(el,i){
@@ -343,8 +380,53 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
       if(s.position==='static')el.style.position='relative';
       el.style.zIndex=el.style.zIndex||'1';el.appendChild(b);
     });
+    document.addEventListener('input',function(e){
+      var el=e.target;
+      if(el&&el.setAttribute)el.setAttribute('data-hollow-dirty','1');
+    },true);
+    document.addEventListener('change',function(e){
+      var el=e.target;
+      if(!el||!el.setAttribute)return;
+      el.setAttribute('data-hollow-dirty','1');
+      /* Controls outside a form act immediately server-side.
+         Inside a form they ride the atomic submit sequence. */
+      if(el.form)return;
+      var type=(el.type||'').toLowerCase();
+      var hollowId=idOf(el);
+      if(!hollowId)return;
+      if(type==='checkbox'||type==='radio'||el.tagName==='SELECT'){
+        window.parent.postMessage({type:'hollow-change',hollowId:hollowId,
+          kind:el.tagName==='SELECT'?'select':'click',
+          value:el.value==null?'':String(el.value),
+          text:(el.getAttribute('aria-label')||el.name||type||'').slice(0,80)},'*');
+      }
+    },true);
+    /* SPA login pages often render a full-height logo banner with
+       the form below the fold, which reads as a stuck splash.
+       If nothing actionable is in the first viewport but a form
+       exists below, bring the form into view. */
+    try{
+      var vh2=window.innerHeight||0;
+      var anyVisible=els.some(function(el){
+        var r=el.getBoundingClientRect();
+        return r.bottom>0&&r.top<vh2&&r.width>0&&r.height>0;
+      });
+      if(!anyVisible){
+        var form=document.querySelector('form');
+        if(form)form.scrollIntoView({block:'start'});
+      }
+    }catch(e){}
     document.addEventListener('click',function(e){
-      var el=e.target.closest('a,button,[role="button"],input[type="submit"],input[type="button"],input[type="image"]');
+      var el=e.target.closest('a,button,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="switch"],[role="checkbox"],input[type="submit"],input[type="button"],input[type="image"],input[type="reset"]');
+      /* Generic clickable containers (onclick/tabindex) with no
+         nested link/button: act on them server-side. Text inputs,
+         selects and textareas keep native focus/typing. */
+      if(!el){
+        var cand=e.target.closest('[onclick],[tabindex]');
+        if(cand&&!/^(INPUT|SELECT|TEXTAREA)$/.test(cand.tagName)&&
+           cand.getAttribute('contenteditable')!=='true'&&
+           !(cand.getAttribute('tabindex')||'').trim().startsWith('-'))el=cand;
+      }
       if(!el)return;
       var type=(el.type||'').toLowerCase();
       /* Submit controls go through the form path so typed values ride along. */
@@ -458,11 +540,29 @@ function capMirrorDom(html: string | null): string | null {
     `and remains usable; act via the API/MCP for this page.</p></body></html>`;
 }
 
+/* Credentials never persist client-side: strip password values
+   from any HTML before it is stashed or rendered. Server already
+   refuses to serialize them; this is belt and braces. */
+function redactPasswords(html?: string): string | undefined {
+  if (!html) return html;
+  return html.replace(/<input\b[^>]*\btype\s*=\s*(["'])password\1[^>]*>/gi,
+    tag => tag.replace(/\svalue\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/i, ''));
+}
 function stashResult(url: string, r: PerceiveResult): void {
   if ((r.gdgMap?.length ?? 0) + (r.domDelta?.length ?? 0) > 1_000_000) return;
   try {
-    sessionStorage.setItem(`hollow:perceive:${r.sessionId}`, JSON.stringify({ url, ...r }));
+    sessionStorage.setItem(`hollow:perceive:${r.sessionId}`,
+      JSON.stringify({ url, ...r, domDelta: redactPasswords(r.domDelta) }));
   } catch { /* storage full or unavailable, SSE/polling still apply */ }
+}
+function redactUrlForLog(u: string): string {
+  try {
+    const url = new URL(u);
+    for (const k of [...url.searchParams.keys()]) {
+      if (/pass|token|secret|auth|otp|code/i.test(k)) url.searchParams.set(k, '[redacted]');
+    }
+    return url.toString();
+  } catch { return u; }
 }
 
 async function callPerceive(input: string, sessionId?: string, refresh = false): Promise<PerceiveResult> {
@@ -481,7 +581,8 @@ async function callPerceive(input: string, sessionId?: string, refresh = false):
   return result;
 }
 
-async function callAct(sessionId: string, action: { type: string; elementId?: number; url?: string; value?: string }): Promise<PerceiveResult> {
+type MirrorAction = { type: string; elementId?: number; url?: string; value?: string };
+async function callAct(sessionId: string, action: MirrorAction): Promise<PerceiveResult> {
   const res = await fetch('/api/act', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, action, includeDomDelta: true }),
@@ -490,6 +591,22 @@ async function callAct(sessionId: string, action: { type: string; elementId?: nu
   if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
   const result = json as PerceiveResult;
   if (result.sessionId) stashResult(result.url ?? action.url ?? '', result);
+  return result;
+}
+
+/* Atomic sequence: form fills + submit in ONE server execution.
+   Sequential fill acts rebuilt the page between fields, IDs could
+   drift, and the final act returned no HTML to repaint with, so
+   login forms looked dead even when the server had acted. */
+async function callActSequence(sessionId: string, actions: MirrorAction[]): Promise<PerceiveResult> {
+  const res = await fetch('/api/act', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, actions, includeDomDelta: true }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  const result = json as PerceiveResult;
+  if (result.sessionId) stashResult(result.url ?? '', result);
   return result;
 }
 
@@ -1058,7 +1175,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
           confidence: r.confidence ?? null, tier: r.tier ?? null,
         }));
         if (activeTabIdRef.current === tabId) {
-          if (r.domDelta) setDomHtml(r.domDelta);
+          if (r.domDelta) setDomHtml(capMirrorDom(redactPasswords(r.domDelta) ?? null));
           if (r.confidence != null) setConfidence(r.confidence);
           if (r.tier) setTier(r.tier);
           setStatus('connected');
@@ -1124,14 +1241,14 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
     if (targetId) {
       setTabs(prev => updateTab(prev, targetId, {
         ...(finalUrl ? { url: finalUrl } : {}),
-        ...(r.domDelta ? { domHtml: capMirrorDom(r.domDelta) } : {}),
+        ...(r.domDelta ? { domHtml: capMirrorDom(redactPasswords(r.domDelta) ?? null) } : {}),
         ...(r.confidence != null ? { confidence: r.confidence } : {}),
         ...(r.tier ? { tier: r.tier } : {}),
         history: nextHistory,
       }));
     }
     if (isActive || targetId === null) {
-      if (r.domDelta) setDomHtml(r.domDelta);
+      if (r.domDelta) setDomHtml(capMirrorDom(redactPasswords(r.domDelta) ?? null));
       if (finalUrl) {
         setCurrentUrl(finalUrl);
         currentUrlRef.current = finalUrl;
@@ -1274,37 +1391,78 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
         return;
       }
 
+      if (data.type === 'hollow-change') {
+        const { hollowId, kind, value, text } = data as {
+          hollowId: number; kind: 'click' | 'select'; value: string; text: string;
+        };
+        if (busyRef.current) { setNavError('Still working on the last action, try again in a moment.'); return; }
+        busyRef.current = true;
+        setBusy(text ? `Updating "${text}"` : 'Updating control');
+        setNavError(null);
+        try {
+          const r = await callAct(sessionId, kind === 'select'
+            ? { type: 'select', elementId: hollowId, value }
+            : { type: 'click', elementId: hollowId });
+          applyResult(currentUrlRef.current !== '—' ? currentUrlRef.current : '', r, activeTabIdRef.current);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setNavError(`Control update failed: ${msg}`);
+        } finally {
+          busyRef.current = false;
+          setBusy(null);
+        }
+        return;
+      }
+
       if (data.type === 'hollow-submit') {
         const { method, action, fields, submitterId } = data as {
           method: string; action: string;
-          fields: { name: string; value: string; type: string; hollowId: number | null }[];
+          fields: { name: string; value: string; type: string; hollowId: number | null; checked?: boolean; dirty?: boolean }[];
           submitterId: number | null;
         };
         const actionUrl = resolveHref(action, currentUrlRef.current) ?? action;
         if (method === 'get') {
           const url = new URL(actionUrl);
           url.search = '';
-          for (const f of fields) url.searchParams.append(f.name, f.value);
-          addEntry({ tag: 'SYS', message: `Form GET → ${url.toString()}`, timestamp: new Date().toISOString() });
+          for (const f of fields) {
+            if (!f.name) continue;
+            if ((f.type === 'checkbox' || f.type === 'radio') && !f.checked) continue;
+            url.searchParams.append(f.name, f.value);
+          }
+          addEntry({ tag: 'SYS', message: `Form GET \u2192 ${redactUrlForLog(url.toString())}`, timestamp: new Date().toISOString() });
           await navigateTo(url.toString(), { label: 'Submitting form' });
           return;
         }
-        if (busyRef.current) return;
+        if (busyRef.current) { setNavError('Still working on the last action, try again in a moment.'); return; }
         busyRef.current = true;
         setBusy('Submitting form');
         setNavError(null);
         try {
-          let result: PerceiveResult | null = null;
+          /* One atomic sequence in the server session: fills, dirty
+             toggles, then submit. Hidden/CSRF fields never leave
+             the checkpoint; passwords are sent once to /api/act
+             and never logged or stashed. */
+          const actions: MirrorAction[] = [];
           for (const f of fields) {
-            if (f.hollowId && !['checkbox', 'radio', 'hidden'].includes(f.type)) {
-              result = await callAct(sessionId, { type: 'fill', elementId: f.hollowId, value: f.value });
+            if (!f.hollowId) continue;
+            if (f.type === 'checkbox' || f.type === 'radio') {
+              if (f.dirty) actions.push({ type: 'click', elementId: f.hollowId });
+            } else if (f.type === 'select-one' || f.type === 'select-multiple') {
+              actions.push({ type: 'select', elementId: f.hollowId, value: f.value });
+            } else {
+              actions.push({ type: 'fill', elementId: f.hollowId, value: f.value });
             }
           }
-          if (submitterId) {
-            result = await callAct(sessionId, { type: 'submit', elementId: submitterId });
+          const submitId = submitterId
+            ?? fields.find(f => f.hollowId)?.hollowId ?? null;
+          if (submitId) actions.push({ type: 'submit', elementId: submitId });
+          if (!actions.length) {
+            setNavError('Form has no controls hollow can press.');
+          } else {
+            const result = await callActSequence(sessionId, actions);
+            applyResult(actionUrl, result, activeTabIdRef.current);
+            addEntry({ tag: 'ACT', message: `Form submitted in session \u2192 ${redactUrlForLog(result.url ?? actionUrl)}`, timestamp: new Date().toISOString() });
           }
-          if (result) applyResult(actionUrl, result, activeTabIdRef.current);
-          else setNavError('Form has no submit control hollow can press.');
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setNavError(`Form submit failed: ${msg}`);
@@ -1343,7 +1501,9 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
         await navigateTo(abs, { label: text ? `Opening "${text}"` : abs });
         return;
       }
-      if (hollowId && !busyRef.current) {
+      if (hollowId && busyRef.current) {
+        setNavError('Still working on the last action, try again in a moment.');
+      } else if (hollowId) {
         busyRef.current = true;
         setBusy(text ? `Clicking "${text}"` : `Clicking #${hollowId}`);
         setNavError(null);
@@ -1823,7 +1983,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
             {/* Ghost DOM panel */}
             <div style={{ width: showLog ? '65%' : '100%', display: 'flex', flexDirection: 'column', transition: 'width 0.25s ease', minWidth: 0 }}>
               <div style={{ height: 28, flexShrink: 0, background: '#111113', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', padding: '0 12px', gap: 12 }}>
-                <span style={{ fontFamily: FONT, fontSize: 10, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.3)', flex: 1 }}>GHOST DOM</span>
+                <span style={{ fontFamily: FONT, fontSize: 10, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.3)', flex: 1 }}>GHOST DOM <span style={{ letterSpacing: 0, textTransform: 'none', color: 'rgba(255,255,255,0.22)' }}>interactive: clicks and forms run in the hollow session</span></span>
                 {/* Skin theme picker: swatch dots, persisted in localStorage */}
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontFamily: FONT, fontSize: 9, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.3)' }}>THEME</span>

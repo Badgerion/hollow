@@ -164,6 +164,8 @@ export interface ActOptions {
    * disables reconstruction and acts on raw checkpoint state.
    */
   reconstruct?: boolean;
+  /** Include post-act HTML as domDelta (Mirror repaint). */
+  includeDomDelta?: boolean;
   /** Internal: reconstruct and perceive only, no requested action. */
   reconstructOnly?: boolean;
 }
@@ -1626,16 +1628,18 @@ async function performActSequenceInner(
     const result = await perceive({
       sessionId,
       expectedVersion,
+      includeDomDelta: opts.includeDomDelta === true,
       settings: opts.settings,
       storage: opts.storage,
       ...(replayPlan.barrierSeq !== null
         ? { journalAppend: [reconstructionSystemEntry(report)] } : {}),
     });
-    const { storage: resultStorage, domDelta: _dd, ...rest } = result;
+    const { storage: resultStorage, domDelta: resultDom, ...rest } = result;
     return {
       status: 200,
       payload: {
         ...rest,
+        ...(opts.includeDomDelta && resultDom ? { domDelta: resultDom } : {}),
         reconstruction: report,
         execution: 'checkpoint',
         contentTrust: 'untrusted-page-content',
@@ -1844,11 +1848,12 @@ async function performActSequenceInner(
     const postStart = Date.now();
     const result = await perceive({
       ...input,
+      includeDomDelta: opts.includeDomDelta === true,
       ...(journalAppend.length ? { journalAppend } : {}),
     });
     const postPerceiveMs = Date.now() - postStart;
     if (result.storage) harvests.push(result.storage);
-    const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: _domDelta, ...rest } = result;
+    const { storage: _storage, popups: resultPopups, liveConnections: resultLive, domDelta: resultDomDelta, ...rest } = result;
     const popups = [...allPopups(), ...(resultPopups ?? [])];
     const live = [...allLive(), ...(resultLive ?? [])];
 
@@ -1913,6 +1918,7 @@ async function performActSequenceInner(
       status: 200,
       payload: {
         ...rest,
+        ...(opts.includeDomDelta && resultDomDelta ? { domDelta: resultDomDelta } : {}),
         ...(outcomes.length ? { outcome: outcomes[outcomes.length - 1] } : {}),
         ...(single || outcomes.length <= 1 ? {} : { outcomes }),
         ...(actWarning ? { warning: actWarning } : {}),

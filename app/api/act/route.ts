@@ -10,7 +10,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 import { NextRequest, NextResponse } from 'next/server';
-import { performAct } from '@/lib/hollow/act';
+import { performAct, performActSequence } from '@/lib/hollow/act';
 import { SessionVersionConflictError } from '@/lib/hollow/session';
 import type { ActRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
@@ -32,13 +32,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: '`sessionId` is required' }, { status: 400 });
   }
 
-  if (!body.action || !body.action.type) {
-    return NextResponse.json({ error: '`action.type` is required' }, { status: 400 });
+  const hasSequence = Array.isArray(body.actions) && body.actions.length > 0;
+  if (!hasSequence && (!body.action || !body.action.type)) {
+    return NextResponse.json({ error: '`action.type` or `actions` is required' }, { status: 400 });
   }
 
   try {
-    const outcome = await performAct(body.sessionId, body.action, body.expectedVersion, body.intervention,
-      { reconstruct: typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined });
+    const opts = {
+      reconstruct: typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined,
+      includeDomDelta: body.includeDomDelta === true,
+    };
+    const outcome = hasSequence
+      ? await performActSequence(body.sessionId, body.actions!, body.expectedVersion, body.intervention, opts)
+      : await performAct(body.sessionId, body.action!, body.expectedVersion, body.intervention, opts);
     return NextResponse.json(outcome.payload, { status: outcome.status, headers: verdict.headers });
   } catch (err) {
     if (err instanceof SessionVersionConflictError) {
