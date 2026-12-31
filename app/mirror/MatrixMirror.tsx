@@ -394,7 +394,18 @@ function injectHollowScript(html: string, sessionUrl?: string, theme: SkinTheme 
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();
 <\/script>`;
-  let result = html;
+  /* Ghost DOM is a snapshot, not a live page: page scripts must never
+     run in the Mirror. Instagram/Pinterest bundles executing in a
+     same-origin srcDoc iframe threw and broke the parent app
+     (Application error). Strip scripts, inline handlers and
+     javascript: URLs; only the hollow script below runs. */
+  let result = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[^>]*\/?>/gi, '')
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src|action)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1="#"')
+    .replace(/<(iframe|object|embed|frame)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(iframe|object|embed|frame)\b[^>]*\/?>/gi, '');
   /* Skin style goes first in <head> so page stylesheets after it win any
      equal-specificity tie; base tag placement is unchanged. */
   if (/<head[^>]*>/i.test(result)) result = result.replace(/<head[^>]*>/i, m => m + style);
@@ -995,7 +1006,10 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
     if (!dom) {
       try {
         const raw = sessionStorage.getItem(`hollow:perceive:${tab.sessionId}`);
-        if (raw) {
+        if (raw && raw.length > 1_000_000) {
+          /* Pre-cap Pinterest-class stash: parsing it re-crashes load. */
+          sessionStorage.removeItem(`hollow:perceive:${tab.sessionId}`);
+        } else if (raw) {
           const stashed = JSON.parse(raw) as { url: string } & PerceiveResult;
           dom = stashed.domDelta ?? null;
           url = stashed.url || url;
@@ -1151,6 +1165,13 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
     let restored: MirrorTab[] = [];
     let restoredActive: string | null = null;
     try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k?.startsWith('hollow:perceive:') &&
+            (sessionStorage.getItem(k)?.length ?? 0) > 1_000_000) {
+          sessionStorage.removeItem(k);
+        }
+      }
       restored = parseStoredTabs(sessionStorage.getItem('hollow:mirror-tabs'));
       restoredActive = sessionStorage.getItem('hollow:mirror-active-tab');
     } catch { /* ignore */ }
@@ -1835,7 +1856,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
                     key={activeTabId ?? 'none'}
                     ref={iframeRef}
                     srcDoc={iframeContent}
-                    sandbox="allow-scripts allow-same-origin"
+                    sandbox="allow-scripts"
                     style={{ width: '100%', height: '100%', border: 'none', background: 'white', display: 'block' }}
                   />
                 ) : (
