@@ -22,12 +22,13 @@ import { installIndexedDB, type IndexedDBController } from './indexeddb';
 import { serializeDocument, restoreSerializedState } from './serialize';
 import { ModuleRuntime, inertifyModuleScripts, installModuleInsertionHooks, registerModuleRuntime } from './modules';
 import { ClassicScriptRuntime, splitClassicScripts } from './classic-scripts';
-import { isActionable } from './actionable';
+import { isActionable, isLayoutElement } from './actionable';
+import { installGeometry } from './geometry';
 import {
   IframeRuntime, inertifyIframes, installFrameHooks, newFrameBudget,
   type FrameBudget, type FrameInfo,
 } from './iframes';
-export { isActionable };
+export { isActionable, isLayoutElement };
 
 // A page's unhandled promise rejection is a page error, not a
 // browser crash: route it to active vitality monitors instead of
@@ -269,6 +270,7 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
         !!options.disableJavaScriptEvaluation;
     }
   } catch { /* settings sync is best effort */ }
+  try { installGeometry(window); } catch { /* geometry is best effort */ }
   options.onWindowReady?.(window);
 
   // Intercept JS runtime errors → Vitality Monitor
@@ -1491,15 +1493,6 @@ export async function buildDOM(html: string, url: string, options: BuildDOMOptio
 }
 
 // ─── Element utilities ────────────────────────────────────────────────────────
-
-const SKIP_TAGS = new Set([
-  'script', 'style', 'head', 'meta', 'link', 'noscript',
-  'template', 'svg', 'path', 'defs', 'symbol',
-]);
-
-export function isLayoutElement(el: Element): boolean {
-  return !SKIP_TAGS.has(el.tagName.toLowerCase());
-}
 
 export function getActionType(el: Element): 'click' | 'fill' | 'select' | 'hover' {
   const tag = el.tagName.toLowerCase();

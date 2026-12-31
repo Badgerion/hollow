@@ -16,6 +16,7 @@ import type { PerceiveRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
 import { urlLiteralBlockReason } from '@/lib/hollow/ssrf';
 import { SessionVersionConflictError } from '@/lib/hollow/session';
+import { assertSessionCapabilities, CapabilityDeniedError, getTab } from '@/lib/hollow/browser';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   // Rate limiting: per-IP burst + sustained refill, per-IP hourly cap,
@@ -47,6 +48,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    if (body.sessionId && body.url) {
+      const tab = await getTab(body.sessionId.replace(/^sess:/, ''));
+      if (tab && tab.currentUrl && tab.currentUrl !== body.url) {
+        await assertSessionCapabilities(body.sessionId, ['navigate']);
+      }
+    }
     if (body.reconstruct === true && body.sessionId && !body.html && !body.url) {
       const outcome = await reconstructSession(body.sessionId, body.expectedVersion);
       return NextResponse.json(outcome.payload, {
@@ -76,6 +83,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       },
     });
   } catch (err) {
+    if (err instanceof CapabilityDeniedError) {
+      return NextResponse.json({ error: err.message, code: err.code, capability: err.capability }, { status: 403 });
+    }
     if (err instanceof SessionVersionConflictError) {
       return NextResponse.json(
         { error: err.message, code: err.code, currentVersion: err.currentVersion, expectedVersion: err.expectedVersion },

@@ -23,7 +23,7 @@ try {
 }
 
 import type { Window } from 'happy-dom';
-import { isLayoutElement, isActionable } from './dom';
+import { isLayoutElement, isActionable } from './actionable';
 import { resolveStyles, resolveStylesCheap, parsePx, hasCSSVariable } from './css-resolver';
 import { planPruning, FULL_LAYOUT_MAX_ELEMENTS, type PrunePlan } from './prune';
 import { resolveGridLayout } from './grid-resolver';
@@ -355,13 +355,13 @@ function freeAll(nodeMap: Map<Element, NodeEntry>): void {
 
 // ─── Sub-tree layout (for grid cell descendants) ─────────────────────────────
 
-export async function calculateSubtreeLayout(
+export function calculateSubtreeLayoutSync(
   el: Element,
   parentBox: LayoutBox,
   win: Window,
   layoutMap: Map<Element, LayoutBox>,
   deductions: ConfidenceDeduction[]
-): Promise<void> {
+): void {
   const nodeMap = new Map<Element, NodeEntry>();
 
   const root = Yoga.Node.create();
@@ -428,11 +428,11 @@ interface PrunedEntry {
   parent: PrunedEntry | null;
 }
 
-async function calculatePrunedLayout(
+function calculatePrunedLayoutSync(
   body: Element,
   win: Window,
   plan: PrunePlan
-): Promise<YogaResult> {
+): YogaResult {
   const deductions: ConfidenceDeduction[] = [];
   const styles = new Map<Element, ComputedStyles>();
 
@@ -573,7 +573,7 @@ async function calculatePrunedLayout(
   };
 }
 
-export async function calculateLayout(body: Element, win: Window): Promise<YogaResult> {
+export function calculateLayoutSync(body: Element, win: Window): YogaResult {
   const nodeMap = new Map<Element, NodeEntry>();
   const deductions: ConfidenceDeduction[] = [];
 
@@ -581,7 +581,7 @@ export async function calculateLayout(body: Element, win: Window): Promise<YogaR
   const totalElements = body.querySelectorAll('*').length;
   if (totalElements > FULL_LAYOUT_MAX_ELEMENTS) {
     const plan = planPruning(body);
-    if (plan) return calculatePrunedLayout(body, win, plan);
+    if (plan) return calculatePrunedLayoutSync(body, win, plan);
     console.log(
       `[hollow/yoga] skipping layout — ${totalElements} elements, too many actionable to prune`
     );
@@ -723,7 +723,12 @@ export async function applyGridLayout(
 
   resolveGridContainers(body);
   for (const [el, box] of gridLayouts) {
-    await calculateSubtreeLayout(el, box, win, layoutMap, deductions);
+    calculateSubtreeLayoutSync(el, box, win, layoutMap, deductions);
   }
   return { gridLayouts, gridMeta, gridColCounts };
 }
+
+export async function calculateLayout(body: Element, win: Window): Promise<YogaResult> {
+  return calculateLayoutSync(body, win);
+}
+export const calculateSubtreeLayout = calculateSubtreeLayoutSync;

@@ -4,6 +4,17 @@ Date: 2026-12-26. Raw data: results-live.json,
 results-firecrawl.json, results-act.json, results.csv. Runner: bench.js,
 firecrawl.js. Reproduce: see "Running it yourself" below.
 
+## Task-success benchmark (primary, Dec 30 audit)
+
+Map-returned is not task success. The primary benchmark is now
+complete workflows: cold recovery after keeper loss, stale-target
+rejection, concurrent duplicate idempotency (counter increments
+once), capability enforcement on every dispatcher, page JS geometry
+agreeing with the map, multi-tab profile merge, tab-scoped
+sessionStorage. Runner: `scripts/test-audit-fixes.ts`
+(13 checks, all passing Dec 30) plus `benchmarks/task-benchmark.ts`.
+The perceive numbers below are retained as secondary context.
+
 ## Headline (median across 18 perceive tasks, 3 runs each)
 
 | System | Median latency | Median output tokens | Median actionable elements | Perceive success |

@@ -18,7 +18,8 @@
 
 import type { Window } from 'happy-dom';
 import { capGdgMap } from './map-cap';
-import { isActionable, getActionType, getVisibleText, isLayoutElement } from './dom';
+import { isActionable, isLayoutElement } from './actionable';
+import { getActionType, getVisibleText } from './dom';
 import { fieldLabel } from './actionable';
 import { resolveStyles } from './css-resolver';
 import type { LayoutBox, PrunedLayoutInfo } from './yoga-layout';

@@ -14,6 +14,7 @@ import { performAct, performActSequence } from '@/lib/hollow/act';
 import { SessionVersionConflictError } from '@/lib/hollow/session';
 import type { ActRequest } from '@/lib/hollow/types';
 import { checkRateLimit, rateLimitResponse } from '@/lib/hollow/rate-limit';
+import { assertSessionCapabilities, CapabilityDeniedError } from '@/lib/hollow/browser';
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   // Act was previously unlimited. Same three-layer design as perceive,
@@ -38,6 +39,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   try {
+    await assertSessionCapabilities(body.sessionId,
+      hasSequence ? body.actions!.map(a => a.type) : [body.action!.type]);
     const opts = {
       reconstruct: typeof body.reconstruct === 'boolean' ? body.reconstruct : undefined,
       includeDomDelta: body.includeDomDelta === true,
@@ -47,6 +50,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       : await performAct(body.sessionId, body.action!, body.expectedVersion, body.intervention, opts);
     return NextResponse.json(outcome.payload, { status: outcome.status, headers: verdict.headers });
   } catch (err) {
+    if (err instanceof CapabilityDeniedError) {
+      return NextResponse.json({ error: err.message, code: err.code, capability: err.capability }, { status: 403 });
+    }
     if (err instanceof SessionVersionConflictError) {
       return NextResponse.json(
         { error: err.message, code: err.code, currentVersion: err.currentVersion, expectedVersion: err.expectedVersion },

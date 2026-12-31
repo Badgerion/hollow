@@ -161,6 +161,8 @@ export interface Tab {
   pendingChooser?: PendingChooser | null;
   /** Live connection registry (phase 3): observed and keeper-held wires. */
   liveConnections: LiveConnectionRecord[];
+  /** sessionStorage partitions by origin: tab-specific, never profile-shared. */
+  sessionStorageByOrigin?: Record<string, Record<string, string>>;
   /** Last known window scroll offsets. */
   scrollState?: { x: number; y: number };
   /** Upload session checkpoints for resumable uploads (phase 3). */
@@ -256,6 +258,58 @@ async function storeKeys(pattern: string): Promise<string[]> {
   }
 }
 
+// ─── Atomic claim / lock primitives ─────────────────────────────────────────
+// SET NX semantics: Redis Lua in production, synchronous Map check in
+// memory mode (single-threaded, so check-and-set cannot interleave).
+const memClaims = new Map<string, { value: string; expires: number }>();
+const CLAIM_LUA = `if redis.call('GET', KEYS[1]) then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2])) return 1`;
+const RELEASE_LUA = `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0`;
+
+export async function storeClaim(key: string, value: string, ttlSec: number): Promise<boolean> {
+  const now = Date.now();
+  const existing = memClaims.get(key);
+  if (existing && existing.expires > now) return false;
+  if (!redisUsable()) { memClaims.set(key, { value, expires: now + ttlSec * 1000 }); return true; }
+  try {
+    const r = await getRedis().eval(CLAIM_LUA, [key], [value, ttlSec]);
+    if (Number(r) === 1) { memClaims.set(key, { value, expires: now + ttlSec * 1000 }); return true; }
+    return false;
+  } catch { memClaims.set(key, { value, expires: now + ttlSec * 1000 }); return true; }
+}
+export async function storeClaimGet(key: string): Promise<string | null> {
+  const c = memClaims.get(key);
+  if (c && c.expires > Date.now()) return c.value;
+  if (!redisUsable()) return null;
+  try { const v = await getRedis().get<string>(key); return typeof v === 'string' ? v : v ? JSON.stringify(v) : null; }
+  catch { return null; }
+}
+export async function storeClaimSet(key: string, value: string, ttlSec: number): Promise<void> {
+  memClaims.set(key, { value, expires: Date.now() + ttlSec * 1000 });
+  if (redisUsable()) { try { await getRedis().set(key, value, { ex: ttlSec }); } catch { /* mem holds */ } }
+}
+export async function storeClaimRelease(key: string, token: string): Promise<void> {
+  const c = memClaims.get(key);
+  if (c && c.value.includes(token)) memClaims.delete(key);
+  if (redisUsable()) { try { await getRedis().eval(RELEASE_LUA, [key], [token]); } catch { /* ttl cleans */ } }
+}
+
+/** Per-key async mutex (cross-instance via claim, reentrant in-process). */
+const heldLocks = new Map<string, number>();
+export async function withStoreLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  if ((heldLocks.get(key) ?? 0) > 0) { heldLocks.set(key, heldLocks.get(key)! + 1);
+    try { return await fn(); } finally { heldLocks.set(key, heldLocks.get(key)! - 1); } }
+  const token = randomUUID();
+  const deadline = Date.now() + 10_000;
+  while (!(await storeClaim(`hollow:lock:${key}`, token, 15))) {
+    if (Date.now() > deadline) break; // proceed rather than hang a request
+    await new Promise(r => setTimeout(r, 25));
+  }
+  heldLocks.set(key, 1);
+  try { return await fn(); }
+  finally { heldLocks.delete(key); await storeClaimRelease(`hollow:lock:${key}`, token); }
+}
+
 const profileKey = (id: string) => `hollow:v2:profile:${id}`;
 const tabKey = (id: string) => `hollow:v2:tab:${id}`;
 
@@ -316,13 +370,37 @@ export async function getProfile(profileId: string): Promise<Profile | null> {
 }
 
 export async function saveProfile(profile: Profile): Promise<void> {
-  profile.updatedAt = Date.now();
-  profile.version = (profile.version ?? 0) + 1;
-  profile.cookies = sanitizeJar(profile.cookies);
-  if (profile.history.length > MAX_HISTORY) {
-    profile.history = profile.history.slice(-MAX_HISTORY);
-  }
-  await storeSet(profileKey(profile.profileId), JSON.stringify(profile), PROFILE_TTL);
+  await withStoreLock(profileKey(profile.profileId), async () => {
+    // Merge with the stored record so two tabs updating the same
+    // profile concurrently do not overwrite each other whole-record.
+    const raw = await storeGet(profileKey(profile.profileId));
+    if (raw) {
+      try {
+        const stored = JSON.parse(raw) as Profile;
+        if ((stored.version ?? 0) >= (profile.version ?? 0)) {
+          profile.cookies = mergeCookies(sanitizeJar(stored.cookies ?? []), sanitizeJar(profile.cookies), 'https://merge.invalid/');
+          for (const [origin, part] of Object.entries(stored.storage ?? {})) {
+            const mine = profile.storage[origin];
+            if (!mine || (part.updatedAt ?? 0) > (mine.updatedAt ?? 0)) profile.storage[origin] = part;
+            else if (mine && !mine.indexedDB && part.indexedDB) mine.indexedDB = part.indexedDB;
+          }
+          const histKey = (h: HistoryEntry) => `${h.tabId}|${h.url}|${h.at}`;
+          const seen = new Set(profile.history.map(histKey));
+          for (const h of stored.history ?? []) if (!seen.has(histKey(h))) profile.history.push(h);
+          profile.history.sort((a, b) => a.at - b.at);
+          for (const d of stored.downloads ?? []) if (!profile.downloads.some(x => x.id === d.id)) profile.downloads.push(d);
+          for (const f of stored.files ?? []) if (!profile.files.some(x => x.id === f.id)) profile.files.push(f);
+          profile.permissions = { ...(stored.permissions ?? {}), ...profile.permissions };
+          profile.version = Math.max(profile.version ?? 0, stored.version ?? 0);
+        }
+      } catch { /* corrupt stored record: overwrite */ }
+    }
+    profile.updatedAt = Date.now();
+    profile.version = (profile.version ?? 0) + 1;
+    profile.cookies = sanitizeJar(profile.cookies);
+    if (profile.history.length > MAX_HISTORY) profile.history = profile.history.slice(-MAX_HISTORY);
+    await storeSet(profileKey(profile.profileId), JSON.stringify(profile), PROFILE_TTL);
+  });
 }
 
 /** Merge a session jar back into the profile jar after a tab action. */
@@ -437,7 +515,11 @@ export function applyStorageHarvest(profile: Profile, harvest: StorageHarvest): 
   if (!origin) return;
   const snap = sanitizeStorageSnapshot(harvest);
   profile.storage[origin] = {
-    local: snap.local, session: snap.session, indexedDB: snap.indexedDB,
+    local: snap.local,
+    // sessionStorage is tab-scoped (Tab.sessionStorageByOrigin);
+    // never write it into the shared profile partition.
+    session: profile.storage[origin]?.session ?? {},
+    indexedDB: snap.indexedDB,
     updatedAt: Date.now(),
   };
 }
@@ -562,6 +644,7 @@ export async function getTab(tabId: string): Promise<Tab | null> {
     tab.pendingChooser ??= null;
     tab.liveConnections ??= [];
     tab.uploadSessions ??= [];
+    tab.sessionStorageByOrigin ??= {};
     tab.capabilities = { ...DEFAULT_CAPABILITIES, ...tab.capabilities };
     return tab;
   } catch {
@@ -570,14 +653,29 @@ export async function getTab(tabId: string): Promise<Tab | null> {
 }
 
 export async function saveTab(tab: Tab): Promise<void> {
-  tab.updatedAt = Date.now();
-  if (tab.events.length > MAX_EVENTS) tab.events = tab.events.slice(-MAX_EVENTS);
-  if (tab.chosenIds.length > MAX_CHOSEN) tab.chosenIds = tab.chosenIds.slice(-MAX_CHOSEN);
-  const idemKeys = Object.keys(tab.idempotency ?? {});
-  if (idemKeys.length > 20) {
-    for (const k of idemKeys.slice(0, idemKeys.length - 20)) delete tab.idempotency![k];
-  }
-  await storeSet(tabKey(tab.tabId), JSON.stringify(tab), TAB_TTL);
+  await withStoreLock(tabKey(tab.tabId), async () => {
+    const raw = await storeGet(tabKey(tab.tabId));
+    if (raw) {
+      try {
+        const stored = JSON.parse(raw) as Tab;
+        tab.idempotency = { ...(stored.idempotency ?? {}), ...(tab.idempotency ?? {}) };
+        tab.formValues = { ...(stored.formValues ?? {}), ...(tab.formValues ?? {}) };
+        tab.sessionStorageByOrigin = { ...(stored.sessionStorageByOrigin ?? {}), ...(tab.sessionStorageByOrigin ?? {}) };
+        const evKey = (e: TabEvent) => `${e.type}|${e.detail}|${e.at}`;
+        const seen = new Set(tab.events.map(evKey));
+        for (const e of stored.events ?? []) if (!seen.has(evKey(e))) tab.events.push(e);
+        tab.events.sort((a, b) => a.at - b.at);
+      } catch { /* overwrite corrupt */ }
+    }
+    tab.updatedAt = Date.now();
+    if (tab.events.length > MAX_EVENTS) tab.events = tab.events.slice(-MAX_EVENTS);
+    if (tab.chosenIds.length > MAX_CHOSEN) tab.chosenIds = tab.chosenIds.slice(-MAX_CHOSEN);
+    const idemKeys = Object.keys(tab.idempotency ?? {});
+    if (idemKeys.length > 20) {
+      for (const k of idemKeys.slice(0, idemKeys.length - 20)) delete tab.idempotency![k];
+    }
+    await storeSet(tabKey(tab.tabId), JSON.stringify(tab), TAB_TTL);
+  });
 }
 
 export async function deleteTab(tabId: string): Promise<void> {
@@ -699,4 +797,22 @@ export function transitionStatus(tab: Tab, to: TabStatus): boolean {
   tab.events.push({ type: 'status', detail: `${tab.status} -> ${to}`, at: Date.now() });
   tab.status = to;
   return true;
+}
+
+/**
+ * Unified capability enforcement: a v2 tab's backing session ID equals
+ * its tab ID, so v1 dispatchers must enforce the same grants. If the
+ * session belongs to a tab, every action needs its capability; plain
+ * v1 sessions (no tab) keep v1 behavior.
+ */
+export async function assertSessionCapabilities(
+  sessionId: string, actionTypes: string[],
+): Promise<void> {
+  const id = sessionId.replace(/^sess:/, '');
+  const tab = await getTab(id);
+  if (!tab) return;
+  for (const t of actionTypes) {
+    const cap = capabilityForAction(t);
+    if (cap) assertCapability(tab, cap);
+  }
 }

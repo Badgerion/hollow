@@ -845,33 +845,51 @@ async function checkpointFingerprints(
 
 type TargetResolver = (elementId: number) => HTMLElement | undefined;
 
+function identityContradiction(a: TargetFingerprint, b: TargetFingerprint): boolean {
+  if (a.tag !== b.tag) return true;
+  for (const k of ['id','name','ariaLabel','href','placeholder'] as const) {
+    if (a[k] && b[k] && a[k] !== b[k]) return true;
+  }
+  if (a.type && b.type && a.type !== b.type) return true;
+  if (a.text && b.text && a.text !== b.text) return true;
+  return false;
+}
+
 function makeTargetResolver(
   window: WindowT, document: DocumentT, session: SessionState,
   prints: TargetFingerprint[],
 ): TargetResolver {
+  const cache = new Map<number, HTMLElement>();
   return (elementId: number) => {
+    const cached = cache.get(elementId);
+    if (cached && (cached as unknown as { isConnected?: boolean }).isConnected !== false &&
+        document.contains(cached as never)) return cached;
     const positional = resolveTarget(window, document, session, elementId);
     const expected = prints[elementId - 1];
-    if (!expected) return positional;
-    if (positional &&
-        fingerprintScore(expected, fingerprintOf(positional)) >= 5) {
-      return positional;
+    // No checkpoint identity (element created after perceive, or no
+    // prints): positional is the only information available.
+    if (!expected) { if (positional) cache.set(elementId, positional); return positional; }
+    if (positional && !identityContradiction(expected, fingerprintOf(positional))) {
+      cache.set(elementId, positional); return positional;
     }
-    // Position drifted: find the rebuilt element carrying the
-    // checkpoint identity. Require a strong, unambiguous match;
-    // otherwise keep positional and let outcome.target expose it.
+    // Position drifted or target removed. Resolve only to a strong,
+    // unambiguous identity match. NEVER fall back to the positional
+    // element: clicking whatever now sits at a stale ID is how a
+    // removed button turns into a click on a different button.
+    // Returning undefined surfaces a stale-target error instead.
     const all = interactiveElements(document);
-    let best: HTMLElement | undefined;
-    let bestScore = 0;
-    let secondScore = 0;
-    all.forEach((el, i) => {
-      const score = fingerprintScore(expected, fingerprintOf(el)) -
-        Math.min(2, Math.abs(i + 1 - elementId) / 50);
+    let best: HTMLElement | undefined; let bestScore = 0; let secondScore = 0;
+    for (const el of all) {
+      const fp = fingerprintOf(el);
+      if (identityContradiction(expected, fp)) continue;
+      const score = fingerprintScore(expected, fp);
       if (score > bestScore) { secondScore = bestScore; bestScore = score; best = el; }
       else if (score > secondScore) secondScore = score;
-    });
-    if (best && bestScore >= 5 && bestScore - secondScore >= 1) return best;
-    return positional;
+    }
+    if (best && bestScore >= 5 && bestScore - secondScore >= 1) {
+      cache.set(elementId, best); return best;
+    }
+    return undefined;
   };
 }
 
@@ -2637,7 +2655,7 @@ async function performActSequenceInner(
       return finish({
         status: 404,
         payload: {
-          error: `Element ID ${action.elementId} not found`,
+          error: `Element ID ${action.elementId} not found or stale: checkpoint target identity no longer matches any element; re-perceive`, code: 'stale_target',
           outcome: { status: 'no-change', committed: false, action: action.type,
             elementId: action.elementId, evidenceGrade: 'none',
             evidenceReasons: ['element ID did not resolve'], evidence: {},

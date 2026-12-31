@@ -22,6 +22,7 @@ import {
   capabilityForAction, recordNavigation, appendHistory, saveTab,
   syncJarIntoProfile, getStoragePartition, applyStorageHarvest,
   recordDownload, CapabilityDeniedError, createTab, publicTab,
+  storeClaim, storeClaimGet, storeClaimSet, storeClaimRelease, normalizeOrigin,
   getVaultFileBytes, type PendingChooser,
 } from './browser';
 import type {
@@ -36,13 +37,17 @@ function titleFromHtml(html: string | undefined): string | undefined {
   return m ? m[1].trim() : undefined;
 }
 
-function partitionFor(profile: Profile, url: string): StorageSnapshot {
+function partitionFor(profile: Profile, url: string, tab?: Tab): StorageSnapshot {
   const part = getStoragePartition(profile, url);
-  return part
+  const origin = normalizeOrigin(url);
+  const tabSession = tab && origin ? tab.sessionStorageByOrigin?.[origin] : undefined;
+  return part || tabSession
     ? {
-        local: { ...part.local }, session: { ...part.session },
-        indexedDB: part.indexedDB
-          ? JSON.parse(JSON.stringify(part.indexedDB)) as StorageSnapshot['indexedDB']
+        local: { ...(part?.local ?? {}) },
+        // sessionStorage is per-tab; profile partition session is legacy only.
+        session: { ...(tabSession ?? {}) },
+        indexedDB: part?.indexedDB
+          ? JSON.parse(JSON.stringify(part?.indexedDB ?? { databases: [] })) as StorageSnapshot['indexedDB']
           : { databases: [] },
       }
     : { local: {}, session: {}, indexedDB: { databases: [] } };
@@ -69,7 +74,14 @@ async function afterAction(
     transition: transition === 'reload' && transitionHint === 'act' ? 'act' : transition,
     at: Date.now(),
   });
-  for (const harvest of harvests) applyStorageHarvest(profile, harvest);
+  for (const harvest of harvests) {
+    applyStorageHarvest(profile, harvest);
+    const origin = normalizeOrigin(harvest.origin);
+    if (origin) {
+      tab.sessionStorageByOrigin ??= {};
+      tab.sessionStorageByOrigin[origin] = { ...harvest.session };
+    }
+  }
   await syncJarIntoProfile(profile, session?.cookies, url);
   await saveTab(tab);
 }
@@ -168,8 +180,8 @@ export async function tabPerceive(
     const session = await loadSession(tab.sessionId);
     const outcome = await reconstructSession(tab.sessionId, opts.expectedVersion, {
       settings: profile.settings,
-      storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
-      storageForUrl: (url) => partitionFor(profile, url),
+      storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? '', tab),
+      storageForUrl: (url) => partitionFor(profile, url, tab),
       files: await resolveVaultFiles(profile, tab, [],
         (session?.journal?.entries ?? []).flatMap(e => e.action.fileIds ?? [])),
       fileSelections: tab.fileSelections,
@@ -198,7 +210,7 @@ export async function tabPerceive(
     expectedVersion: opts.expectedVersion,
     includeDomDelta: opts.includeDomDelta,
     settings: profile.settings,
-    storage: partitionFor(profile, url),
+    storage: partitionFor(profile, url, tab),
   });
   const { storage, domDelta, ...rest } = result;
   const publicRest = { ...rest, ...(domDelta ? { domDelta } : {}) };
@@ -549,8 +561,8 @@ export async function tabAct(
   const session = await loadSession(tab.sessionId);
   const outcome = await performAct(tab.sessionId, action as ActAction, expectedVersion, undefined, {
     settings: profile.settings,
-    storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
-    storageForUrl: (url) => partitionFor(profile, url),
+    storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? '', tab),
+    storageForUrl: (url) => partitionFor(profile, url, tab),
     files: await resolveVaultFiles(profile, tab, [action],
       (session?.journal?.entries ?? []).flatMap(e => e.action.fileIds ?? [])),
     fileSelections: tab.fileSelections,
@@ -616,7 +628,7 @@ export async function tabAct(
  * tab's last chosen element ID. An idempotency key makes retries safe:
  * a repeated key replays the recorded outcome without executing.
  */
-export async function tabActSequence(
+async function tabActSequenceInner(
   profile: Profile,
   tab: Tab,
   rawActions: TabAction[],
@@ -631,13 +643,6 @@ export async function tabActSequence(
     return { status: 400, payload: { error: 'idempotencyKey must be a string up to 128 characters' } };
   }
   tab.idempotency ??= {};
-  if (idempotencyKey && tab.idempotency[idempotencyKey]) {
-    const prior = tab.idempotency[idempotencyKey];
-    return {
-      status: 200,
-      payload: { ...prior.payload, idempotentReplay: true, stateVersion: prior.stateVersion },
-    };
-  }
 
   const lastChosen = [...tab.chosenIds].reverse()
     .find(c => c.url === tab.currentUrl) ?? tab.chosenIds[tab.chosenIds.length - 1];
@@ -672,8 +677,8 @@ export async function tabActSequence(
     undefined,
     {
       settings: profile.settings,
-      storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? ''),
-      storageForUrl: (url) => partitionFor(profile, url),
+      storage: partitionFor(profile, session?.url ?? tab.currentUrl ?? '', tab),
+      storageForUrl: (url) => partitionFor(profile, url, tab),
       files: await resolveVaultFiles(profile, tab, actions,
         (session?.journal?.entries ?? []).flatMap(e => e.action.fileIds ?? [])),
       fileSelections: tab.fileSelections,
@@ -731,4 +736,59 @@ export async function tabActSequence(
     await saveTab(tab);
   }
   return { status: 200, payload };
+}
+
+/**
+ * Atomic idempotency: claim the key BEFORE executing (Redis SET NX /
+ * synchronous mem claim). A concurrent duplicate waits for the first
+ * execution's recorded outcome and replays it; it never executes a
+ * second time. A claim whose outcome is unknown (crash mid-execution)
+ * blocks re-execution with 409 rather than risking a duplicate
+ * external transaction.
+ */
+export async function tabActSequence(
+  profile: Profile, tab: Tab, rawActions: TabAction[],
+  expectedVersion?: number, idempotencyKey?: string, reconstruct?: boolean,
+): Promise<TabActOutcome> {
+  if (!idempotencyKey) return tabActSequenceInner(profile, tab, rawActions, expectedVersion, undefined, reconstruct);
+  if (typeof idempotencyKey !== 'string' || idempotencyKey.length > 128) {
+    return { status: 400, payload: { error: 'idempotencyKey must be a string up to 128 characters' } };
+  }
+  const claimKey = `hollow:v2:idem:${tab.tabId}:${idempotencyKey}`;
+  const token = randomUUID();
+  const claimed = await storeClaim(claimKey, JSON.stringify({ status: 'pending', token, at: Date.now() }), 3600);
+  if (!claimed) {
+    const deadline = Date.now() + 55_000;
+    while (Date.now() < deadline) {
+      const raw = await storeClaimGet(claimKey);
+      if (raw) {
+        try {
+          const rec = JSON.parse(raw) as { status: string; payload?: Record<string, unknown>; stateVersion?: number };
+          if (rec.status === 'done' && rec.payload) {
+            return { status: 200, payload: { ...rec.payload, idempotentReplay: true, stateVersion: rec.stateVersion } };
+          }
+          if (rec.status === 'unknown') break;
+        } catch { break; }
+      }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return { status: 409, payload: { error: 'Idempotency key already in flight or outcome unknown; not re-executing', code: 'idempotency_in_flight' } };
+  }
+  try {
+    const outcome = await tabActSequenceInner(profile, tab, rawActions, expectedVersion, idempotencyKey, reconstruct);
+    if (outcome.status === 200) {
+      await storeClaimSet(claimKey, JSON.stringify({
+        status: 'done', token, payload: outcome.payload,
+        stateVersion: outcome.payload.stateVersion, at: Date.now(),
+      }), 3600);
+    } else {
+      // Rejected before/without committing (validation, capability,
+      // stale target): release so a corrected retry can proceed.
+      await storeClaimRelease(claimKey, token);
+    }
+    return outcome;
+  } catch (err) {
+    await storeClaimSet(claimKey, JSON.stringify({ status: 'unknown', token, at: Date.now() }), 3600);
+    throw err;
+  }
 }

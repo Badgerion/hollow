@@ -16,7 +16,8 @@
  * decides which elements get coordinates.
  */
 
-import { isActionable, isLayoutElement, getVisibleText } from './dom';
+import { isActionable, isLayoutElement } from './actionable';
+import { getVisibleText } from './dom';
 
 /** Pages at or under this many elements keep the exact existing path. */
 export const FULL_LAYOUT_MAX_ELEMENTS = 400;

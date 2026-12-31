@@ -343,3 +343,11 @@ export function fieldLabel(el: Element): string | undefined {
   if (!choices) return base;
   return cleanText(base ? `${base} | ${choices}` : choices, 240);
 }
+
+const SKIP_LAYOUT_TAGS = new Set([
+  'script', 'style', 'head', 'meta', 'link', 'noscript',
+  'template', 'svg', 'path', 'defs', 'symbol',
+]);
+export function isLayoutElement(el: Element): boolean {
+  return !SKIP_LAYOUT_TAGS.has(el.tagName.toLowerCase());
+}
