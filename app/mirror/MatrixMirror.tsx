@@ -603,13 +603,28 @@ async function callPerceive(input: string, sessionId?: string, refresh = false):
 }
 
 type MirrorAction = { type: string; elementId?: number; url?: string; value?: string };
+async function recoverActTimeout(sessionId: string): Promise<PerceiveResult> {
+  const res = await fetch('/api/perceive', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, reconstruct: true, includeDomDelta: true }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  const result = json as PerceiveResult;
+  if (result.sessionId) stashResult(result.url ?? '', result);
+  return result;
+}
+
 async function callAct(sessionId: string, action: MirrorAction): Promise<PerceiveResult> {
   const res = await fetch('/api/act', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sessionId, action, includeDomDelta: true }),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  if (!res.ok) {
+    if (res.status === 504) return recoverActTimeout(sessionId);
+    throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  }
   const result = json as PerceiveResult;
   if (result.sessionId) stashResult(result.url ?? action.url ?? '', result);
   return result;
@@ -625,7 +640,10 @@ async function callActSequence(sessionId: string, actions: MirrorAction[]): Prom
     body: JSON.stringify({ sessionId, actions, includeDomDelta: true }),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  if (!res.ok) {
+    if (res.status === 504) return recoverActTimeout(sessionId);
+    throw new Error((json as { error?: string }).error ?? `HTTP ${res.status}`);
+  }
   const result = json as PerceiveResult;
   if (result.sessionId) stashResult(result.url ?? '', result);
   return result;

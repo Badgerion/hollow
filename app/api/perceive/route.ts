@@ -55,7 +55,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
     if (body.reconstruct === true && body.sessionId && !body.html && !body.url) {
-      const outcome = await reconstructSession(body.sessionId, body.expectedVersion);
+      const outcome = await reconstructSession(body.sessionId, body.expectedVersion, { includeDomDelta: body.includeDomDelta === true });
       return NextResponse.json(outcome.payload, {
         status: outcome.status,
         headers: { 'Timing-Allow-Origin': '*', ...verdict.headers },

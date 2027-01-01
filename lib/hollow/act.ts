@@ -2235,7 +2235,7 @@ async function performActSequenceInner(
     }, { finalUrl: fetched.finalUrl });
     // Server validation errors from the response page, when present.
     try {
-      const check = await buildDOM(fetched.html, fetched.finalUrl, { externalResources: 'none' });
+      const check = await buildDOM(fetched.html, fetched.finalUrl, { externalResources: 'none', disableJavaScriptEvaluation: true });
       const serverErrors = extractServerValidationErrors(check.document);
       check.window.happyDOM.close();
       if (serverErrors.length) {
