@@ -845,7 +845,7 @@ function StartPanel({ onOpen }: { onOpen: (url: string) => Promise<void> }) {
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'white', gap: 12, fontFamily: FONT }}>
       <HollowMark size={48} opacity={0.25} />
       <span style={{ fontSize: 13, color: 'rgba(0,0,0,0.2)', letterSpacing: '0.3em' }}>hollow</span>
-      <div style={{ display: 'flex', width: 400, marginTop: 8 }}>
+      <div style={{ display: 'flex', width: 'min(400px, calc(100vw - 48px))', marginTop: 8 }}>
         <input
           ref={ref}
           value={input}
@@ -1786,16 +1786,23 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
           from { transform: rotate(0deg); }
           to { transform: rotate(360deg); }
         }
+        @media (max-width: 700px) {
+          .mirror-desktop { padding-top: 28px !important; padding-bottom: 104px !important; }
+          .mirror-window { width: calc(100vw - 16px) !important; height: calc(100dvh - 140px) !important; transform: none !important; }
+          .mirror-center-title { display: none !important; }
+          .mirror-connect { padding: 0 8px !important; font-size: 10px !important; }
+          .mirror-log-btn { display: none !important; }
+        }
       `}</style>
 
       <Wallpaper theme={theme} />
       <MenuBar />
 
       {/* Desktop layer */}
-      <div style={{ position: 'fixed', inset: 0, paddingTop: 24, paddingBottom: 92, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10, pointerEvents: 'none' }}>
+      <div className="mirror-desktop" style={{ position: 'fixed', inset: 0, paddingTop: 24, paddingBottom: 92, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10, pointerEvents: 'none' }}>
 
         {/* Window */}
-        <div style={{
+        <div className="mirror-window" style={{
           pointerEvents: 'all',
           width: 'calc(100vw - 220px)', maxWidth: 1160,
           height: 'calc(100vh - 130px)',
@@ -1836,7 +1843,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
             </div>
 
             {/* Center title */}
-            <div style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="mirror-center-title" style={{ position: 'absolute', left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6 }}>
               <HollowMark size={14} opacity={0.6} />
               <span style={{ fontFamily: FONT, fontSize: 12, color: 'rgba(255,255,255,0.6)' }}>Hollow</span>
             </div>
@@ -1844,7 +1851,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
             {/* Right controls */}
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
               <button
-                className="connect-btn connect-pulse"
+                className="connect-btn connect-pulse mirror-connect"
                 onClick={() => setShowQR(q => !q)}
                 style={{
                   height: 24, padding: '0 14px',
@@ -1857,6 +1864,7 @@ export function MatrixMirror({ sessionId: initialSessionId }: { sessionId: strin
                 }}
               >⊞ CONNECT</button>
               <button
+                className="mirror-log-btn"
                 onClick={() => setShowLog(l => !l)}
                 style={{ ...tbBtn, background: showLog ? 'rgba(255,255,255,0.18)' : tbBtn.background }}
               >
